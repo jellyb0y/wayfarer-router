@@ -605,8 +605,11 @@ test('an exempting mark removes a position from the required set and an unmarked
      * layout — a selector's `name`, `kind`, `options`, `default`, `url`, `interval`, `tolerance`,
      * `idleTimeout`, `interruptExisting` (+9) and a rule's `network`, `port`, `privateDestination`,
      * `action`, `to` (+5). The feed writes all of them; none asks for a control.
+     *
+     * 137 → 138 on 2026-11-19: `/groups/-/via`, what a group's members connect through. Only the owner
+     * knows that a feed's servers are unreachable from where the device is.
      */
-    { person: 137, generated: 9, device: 4, subscription: 39, catalogue: 1 },
+    { person: 138, generated: 9, device: 4, subscription: 39, catalogue: 1 },
     'the source distribution changed. That is not necessarily wrong, but it is never incidental: ' +
       'every entry here is a decision about whether a person must be given a control. Re-derive it ' +
       'and say in the diff which field moved and why.',

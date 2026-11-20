@@ -225,6 +225,24 @@ export function Groups({ document }: { document: Record<string, unknown> }): Rea
                   max={720}
                   help="Hours; zero means only when you ask."
                 />
+                {/*
+                  * What the members' own connections go through, offered the way an OpenVPN tunnel's is:
+                  * the egress, or another enabled tunnel or group of the draft. The daemon refuses a
+                  * disabled one, the group itself, or a loop, on the field.
+                  */}
+                <SelectField
+                  pointer={`/groups/${index}/via`}
+                  label="Connect"
+                  value={typeof group['via'] === 'string' ? group['via'] : null}
+                  options={[
+                    { value: 'failover', title: 'Through the egress' },
+                    ...[...groups.filter((other) => other['id'] !== id), ...tunnels]
+                      .filter((other) => other['enabled'] !== false)
+                      .map((other) => ({ value: String(other['id']), title: `Through ${String(other['name'] ?? other['id'])}` })),
+                  ]}
+                  absent={{ title: 'Directly', write: undefined }}
+                  help="For a feed whose servers cannot be reached from here. Every member connects this way, and so do its health checks."
+                />
                 <CarrierFields base={`/groups/${index}`} carrier={group} />
               </Fold>
             </li>

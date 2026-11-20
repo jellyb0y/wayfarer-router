@@ -3,7 +3,7 @@
  *
  * Since schema 9 two kinds of thing carry traffic: a **tunnel** (a person's, one endpoint) and a
  * **group** (a subscription, whose members are what the feed offers). Both can be the egress, both can
- * carry resources, both can be named by a rule or an OpenVPN `via`. These functions are the one place
+ * carry resources, both can be named by a rule or a `via`. These functions are the one place
  * that says so, so a reader cannot handle tunnels and forget groups — which is how a resource group's
  * destinations would silently stop being routed.
  */

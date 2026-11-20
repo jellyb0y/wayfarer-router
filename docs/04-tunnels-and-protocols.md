@@ -417,12 +417,15 @@ identity for the node (`protocol://server:port`). Every field of a member is wri
 marked `subscription`; nothing in the interface edits one.
 
 Traffic of a group sticks to one healthy member and moves to the healthy member with the best score
-(latency, jitter, loss — `core/health.ts`) when that one fails. There is no order: the members are whatever
-the feed offers. A group is used exactly like a tunnel:
+(latency, jitter, loss — `core/health.ts`) when that one fails. With no member healthy it stays on, or moves
+to, a member that still answers; only with none answering does it go to `block` (see "The last resort"
+below). There is no order: the members are whatever the feed offers. A group is used exactly like a tunnel:
 
 * named by **`/policy/egress`** it carries everything no rule names — one id, a group or a tunnel, not a list;
 * with **`resources`** it carries those destinations, through a guard like any resource tunnel;
-* named by a **routing rule** or an OpenVPN **`via`** it carries that.
+* named by a **routing rule** or a **`via`** (an OpenVPN tunnel's or another group's) it carries that;
+* with a **`via`** of its own, its members connect to their servers through what it names (2026-11-19,
+  "A group that connects through another").
 
 ### Why the model changed
 
@@ -447,11 +450,52 @@ model is simpler and has nothing to keep in step: everything a subscription offe
 * **The watchdog chooses per group** (`core/watchdog.ts`): it probes each group's members — groups side by
   side, members one after another — decides with `decideSelection` and an empty order, and points the
   group's selector at the result. Then it decides the main selector: egress while any member of an egress
-  group is healthy, the fallback after `failStreak` rounds with none.
+  group is healthy or, failing that, answers; the fallback after `failStreak` rounds with none answering.
 * **Stickiness protects a member that has worked.** A core starts each group on its first member; a member
   this process has not yet seen healthy is not held for `failStreak` rounds. Measured reason: the board's
   `claude` feed lists a REALITY node first that never answers, which would otherwise cost a minute or more of
   Claude after every core restart.
+* **The last resort: thresholds rank, only failing to carry traffic refuses it** (2026-11-19).
+  *Symptom.* Clients on the access point got `PR_CONNECT_RESET_ERROR` for claude.ai; the core log had
+  `open connection to 160.79.104.10:443 using outbound/block[block]: operation not permitted`.
+  *Measured* on the bench board (Orange Pi Zero3), 2026-11-19, 15:13–16:32 MSK: group `claude` — `claude-1`,
+  a VLESS+REALITY node that answers nothing, and `claude-2`, a working node — moved
+  `claude-2 → block → claude-2` 23 times, every 2–10 minutes. The daemon logged
+  `{"group":"claude","from":"claude-2","to":"block","msg":"nothing is healthy, and this profile blocks rather than leaking traffic outside the tunnel"}`,
+  and the event ring had `health.degraded: claude-2 failed its health check: jitter 418ms over 250ms`.
+  Over the same period `https://claude.ai/` answered through `claude-2`'s own local SOCKS port in
+  0.7–3.7 s, every time.
+  *What was found.* `decideSelection` only ever chose a member that passed all three thresholds, and with
+  none passing it chose `onAllDown` — for a group, `block`. A latency or jitter limit means "prefer
+  another member", which is sensible only while there is one within its limits; with none it meant
+  "refuse the traffic". It is the trap found for guarded tunnels on 2026-09-21 (`judgeReachability`, the
+  `partner` case in `16-implementation-notes.md`): a ranking threshold deciding an availability question.
+  Groups and the main egress had been left with it.
+  *Decision.* `TunnelHealth.answers` — at least one probe came back and loss is within `maxLossPercent`;
+  latency and jitter are not part of it — separates "worse" from "dead". With nothing healthy,
+  `decideSelection` keeps the current choice while it answers (with `sticky`), otherwise takes the first
+  answering tunnel in the configured order, then the answering one with the lowest `lastResortScore`
+  (the same weights as `score`). The fallback is reached only when nothing answers. Reasons say what was
+  traded: for the measured reading, `nothing is within its limits; chose claude-2, which still answers (jitter 418ms over 250ms)`.
+  The same applies to the main selector, deliberately: its only alternatives to the egress are `block` and
+  `direct`, a slow exit beats refusing traffic and beats sending it outside the tunnel by more, and a main
+  selector judged on quality would undo the group's last resort by moving everything to the fallback past
+  it.
+  *Flapping is guarded in both directions.* A held last resort is not traded for another degraded member
+  that measures better, and survives one silent round: it is let go only after `failStreak` consecutive
+  rounds without answering (`notAnsweringStreaks`), the same tolerance a healthy member gets. A member that
+  turns healthy wins at once, as before. A member that answers nothing still leads to `block` after
+  `failStreak` rounds. A first member never seen answering is not held at all after a core restart, for the
+  reason in the bullet above. Tests: `test/health.test.ts` and `test/watchdog.test.ts`, "the last resort"
+  and "2026-11-19" cases, including the measured pair (one silent member, one jittery → the jittery one,
+  held across eight rounds, the egress never sent to the fallback).
+  *Why the alternatives lost.* Raising `maxJitterMs` for the whole device would re-tune the category error
+  rather than remove it: there is no jitter limit that is right both for ranking two working members and
+  for deciding whether to refuse the only one, and a higher limit would stop the watchdog from preferring a
+  steady member over an erratic one where both exist. Relying on `Group.preferred` — the workaround set on
+  the device, `preferred = claude-2` — works for one group that a person is watching, but it is a person
+  doing the watchdog's job: it does not cover the main egress, a group nobody has chosen in, or a feed
+  refresh that drops the chosen member. With this change that workaround is unnecessary.
 * **A person can choose the member** (`Group.preferred`, 2026-11-02). Asked for after the watchdog kept
   the za-stenoy.ru group on Germany for a day while the owner wanted Poland. The event log shows it was
   doing what it was built to do: at 01:28 on 2026-11-01 it scored Germany R1 at 208, Poland R1 at 412
@@ -475,6 +519,10 @@ model is simpler and has nothing to keep in step: everything a subscription offe
   (`CoreApi.closeThrough`, event `health.connections-moved`), and they reopen through the chosen one.
   The watchdog's own moves still leave connections to the sticky policy. A choice is a command;
   sticky exists to protect connections from the watchdog's judgement, not from the owner's.
+  *Corrected 2026-11-19:* the reason above that plain stickiness let a member go "on jitter alone" held only
+  while another member was within its limits. With none, the watchdog now keeps a member that answers
+  (the last resort, above), so `preferred` is no longer needed merely to stop a jittery-but-working member
+  from being replaced by `block`; it remains the way to say *which* member.
 * **One namespace.** Tunnel, group and member ids are all outbound tags; a collision is
   `duplicate_tunnel_id`. The migration renames a member that shares its group's id (`claude` had derived a
   tunnel named `claude`; found by a dry run against the board's profile).
@@ -1380,6 +1428,93 @@ exist on that entry rather than existing and being ignored.
 would work for any protocol, but it is the shape of the loop this device already lost a day to — a
 tunnel's transport captured by the tunnel — and it would need the server's address, which a profile can
 give as a name. A listener the client is told about is explicit and has nothing to match.
+
+## A group that connects through another (2026-11-19)
+
+**The question.** The owner asked for a group to connect over another tunnel, the way an OpenVPN tunnel
+already could with `config.via`: a feed whose servers are not reachable, or not usable, from the network
+the device is on.
+
+**What it is.** `Group.via`, with exactly the value space of `OpenVpnConfig.via` — absent, `failover`, or a
+tunnel or group id — and on the group, not on a member: members are written by the refresh, and a setting
+on one would be typed over by the next refresh.
+
+**What was found: there are two kinds of member, and they are chained differently.**
+
+* A member **the core runs** (VLESS whose every field the core defines; every Hysteria 2 member — no external
+  client is wired for it) is an outbound of the core. The core's own mechanism is the dial field `detour`:
+  the outbound gets `"detour": "<target>"`, `wf-selector` for `failover`. Nothing else is opened.
+* A member **the external client runs** (VLESS with xhttp, `encryption`, or an HTTP-disguised TCP header) is
+  an Xray process, `wf-socks@<member>`, configured in `/etc/wayfarer/socks/<member>.json`, which the core
+  reaches as a `socks` outbound on loopback. That process cannot name an outbound of the core, so it is
+  given what an OpenVPN tunnel with `via` is given: a SOCKS listener of the core on `127.0.0.1`
+  (`wf-via-<group>`), routed by a rule first in the list to the target. In the client's configuration the
+  `proxy` outbound gets `streamSettings.sockopt.dialerProxy: "via"`, and a second outbound
+  `{"tag": "via", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": <listener>}]}}`
+  is added after it. `proxy` stays first, so what arrives on the client's inbound still leaves by it; only
+  the client's own connection to its server moves.
+
+Both happen in the catalogue entry, which is handed the group's `via` as `EntryPlanContext.via`
+(`detour()` or `listener()`), by `core/emit.ts`. An entry handed it that uses neither is refused there —
+`group_member_unusable`, a warning naming the member, and the member is left out of its group — rather than
+run straight out of the uplink while the profile says otherwise. Every entry a feed can deliver today uses
+one; the check is for an entry added later.
+
+**One listener per group.** Every external member of the group carries the same claim; the core
+configuration opens it once (deduplicated by tag) with one rule. Its port comes from the same allocator as
+every other local port, so the collision check sees it, and it is asked for **after** the first external
+member's own port and only if there is one: a profile without `via` hands out exactly the ports it did
+before, and a group whose members all run inside the core claims none. The tag cannot collide with an
+OpenVPN tunnel's `wf-via-<id>`: tunnels and groups share one namespace of ids (`duplicate_tunnel_id`).
+
+**Ordering.** None added. `wf-socks@.service` is ordered `Before=wf-core.service` (the core needs the
+members' listeners), so a drop-in ordering the client after the core, as OpenVPN's has, would be a cycle.
+It is not needed: Xray dials its server per connection, so a connection made while the core is down fails
+and the next one, after the core is up, goes through. Assumed from how Xray dials, not measured across a
+core restart.
+
+**Health probes take the same path.** The watchdog's probe of a member is a request through the member's
+outbound, so it goes through the `detour` or the listener as the member's traffic does. That is the intent:
+a member is healthy when it answers the way it is actually used. It also means a dead `via` target makes
+every member of the group unhealthy at once, and the group then does what `onUnavailable` says.
+
+**What a failover does to it.** With `failover`, the members' connections run through whichever alternative
+is selected; when the selection moves, those connections are on a path that is gone and are re-dialled
+through the new one.
+
+**Refused, on the field (`/groups/<i>/via`), by the walk the OpenVPN field already had**, now one walk over
+tunnels and groups: a target that is not there, the group itself (`tunnel_via_unknown`), a disabled target
+(`tunnel_via_disabled`), `failover` on the group that is the egress (`tunnel_via_itself`: selected, it would
+carry its own members' connections), and loops (`tunnel_via_loop`). **`failover` now continues the walk at
+the egress**, because that is what the main selector carries. Before, the walk stopped at `failover`, so an
+OpenVPN tunnel that was the egress and went through a group that went through `failover` was accepted and
+would have carried its own connection; the walk did not follow the one step that closed the loop. A
+disabled group is not checked, as a disabled tunnel is not: nothing of it runs.
+
+**The firewall is unchanged.** Loopback traffic is decided by the `local` table at priority 0, and the
+core's own connection to the target carries its routing mark, as for an OpenVPN tunnel with `via`. The
+golden plan `group-via-failover` shows no change to `wf-firewall` against `tunnels-kill-switch-off`.
+
+**Why the alternatives lost.**
+
+* *One mechanism for both kinds, the listener.* A core outbound could be given `detour` to a `socks`
+  outbound pointing at the core's own listener, which routes it on. That is the core dialling itself
+  through loopback to reach an outbound it could name directly, a port per group even when nothing runs
+  outside the core, and one more hop in every member's health probe.
+* *`via` on each member.* The refresh writes members and would drop it; and a feed's nodes reach the same
+  servers from the same place, so there is nothing to choose per member.
+* *Policy routing of the servers' addresses into the core.* Rejected for OpenVPN for the reasons given in
+  "A tunnel that connects through another"; the same reasons hold, and a feed's servers are usually names.
+
+**Verified on hardware, and not.** Verified on the bench board, 2026-11-19, Xray 26.3.27: an Xray client
+configured with `sockopt.dialerProxy` and a `socks` outbound to the core's `wf-via-collect-vpn` listener
+(127.0.0.1:10800) logged `transport/internet: redirecting request tcp:82.22.50.101:51060 to egress` (the
+tag that test gave the outbound) and its connection to the server entered the core on that listener and
+left by `wf-selector`. **Not verified on hardware**: the generated configuration as a whole (a group with
+`via` has not been applied to a device); a core member with `detour` to `wf-selector` or to a group's
+selector; a Hysteria 2 member through a target — QUIC is UDP, so the target must carry UDP, which a SOCKS
+member does through UDP ASSOCIATE and an OpenVPN tunnel does natively, but neither is measured here; the
+behaviour across a core restart.
 
 ## VLESS over xhttp, and a feed fetched during an outage (2026-10-30)
 

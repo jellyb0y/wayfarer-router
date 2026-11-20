@@ -1055,81 +1055,104 @@ function checkRegulatory({ profile, inventory, bindings }: InvariantInput): Find
 /* ── a tunnel connecting through another ─────────────────────────────────────────────────── */
 
 /**
- * `config.via` on an OpenVPN tunnel names what its own connection goes through. Each refusal here is a
- * configuration that would otherwise start and carry nothing, silently: a target the core has no
- * outbound for, a tunnel waiting on itself, or the selection carrying the connection that is one of its
- * own members.
+ * `config.via` on an OpenVPN tunnel, and `via` on a group, name what the connection to the server goes
+ * through (a group's: each of its members'). Each refusal here is a configuration that would otherwise
+ * start and carry nothing, silently: a target the core has no outbound for, something waiting on itself,
+ * or the selection carrying the connection that is one of its own members.
+ *
+ * One walk for both, because a chain can pass through either: a tunnel through a group through the egress
+ * is one chain, and a loop in it is a loop whichever kind of thing closes it.
  */
 function checkTunnelVia({ profile }: InvariantInput): Finding[] {
   const findings: Finding[] = [];
   const viaOf = (id: string): string | undefined => {
     const carrier = carrierById(profile, id);
-    if (carrier?.kind !== 'tunnel' || carrier.tunnel.protocol !== 'openvpn') return undefined;
+    if (carrier === undefined) return undefined;
+    if (carrier.kind === 'group') return carrier.group.via;
+    if (carrier.tunnel.protocol !== 'openvpn') return undefined;
     return (carrier.tunnel.config as { via?: string }).via;
   };
   const egress = egressOf(profile);
 
-  profile.tunnels.forEach((tunnel, index) => {
-    const via = viaOf(tunnel.id);
-    if (via === undefined || !tunnel.enabled) return;
-    const pointer = `/tunnels/${index}/config/via`;
+  const subjects = [
+    ...profile.tunnels.map((tunnel, index) => ({ id: tunnel.id, name: tunnel.name, enabled: tunnel.enabled, pointer: `/tunnels/${index}/config/via` })),
+    ...(profile.groups ?? []).map((group, index) => ({ id: group.id, name: group.name, enabled: group.enabled, pointer: `/groups/${index}/via` })),
+  ];
 
-    if (via === VIA_FAILOVER) {
-      if (egress?.id === tunnel.id) {
+  for (const subject of subjects) {
+    const via = viaOf(subject.id);
+    if (via === undefined || !subject.enabled) continue;
+    const { pointer } = subject;
+
+    if (via === VIA_FAILOVER && egress?.id === subject.id) {
+      findings.push({
+        severity: 'error',
+        code: 'tunnel_via_itself',
+        message: `"${subject.name}" connects through the egress, and is itself the egress: it would carry its own connection.`,
+        pointer,
+        hint: 'Name a specific tunnel or group to go through, remove the setting to connect directly, or choose another egress.',
+      });
+      continue;
+    }
+
+    if (via !== VIA_FAILOVER) {
+      // A tunnel or a group: either is something a connection can go through.
+      const target = carrierById(profile, via);
+      if (target === undefined || via === subject.id) {
         findings.push({
           severity: 'error',
-          code: 'tunnel_via_itself',
-          message: `"${tunnel.name}" connects through the egress, and is itself the egress: it would carry its own connection.`,
+          code: 'tunnel_via_unknown',
+          message:
+            via === subject.id
+              ? `"${subject.name}" is set to connect through itself.`
+              : `"${subject.name}" connects through "${via}", which is not a tunnel or group in this profile.`,
           pointer,
-          hint: 'Name a specific tunnel or group to go through, remove the setting to connect directly, or choose another egress.',
+          hint: `Choose another tunnel or group, "${VIA_FAILOVER}" for the egress, or remove the setting to connect directly.`,
         });
+        continue;
       }
-      return;
+      if (!target.enabled) {
+        findings.push({
+          severity: 'error',
+          code: 'tunnel_via_disabled',
+          message: `"${subject.name}" connects through "${target.name}", which is turned off, so it cannot connect at all.`,
+          pointer,
+          hint: `Turn "${target.name}" on, or choose another way for "${subject.name}" to connect.`,
+        });
+        continue;
+      }
     }
 
-    // A tunnel or a group: either is something a connection can go through.
-    const target = carrierById(profile, via);
-    if (target === undefined || via === tunnel.id) {
-      findings.push({
-        severity: 'error',
-        code: 'tunnel_via_unknown',
-        message:
-          via === tunnel.id
-            ? `"${tunnel.name}" is set to connect through itself.`
-            : `"${tunnel.name}" connects through "${via}", which is not a tunnel or group in this profile.`,
-        pointer,
-        hint: `Choose another tunnel or group, "${VIA_FAILOVER}" for the egress, or remove the setting to connect directly.`,
-      });
-      return;
-    }
-    if (!target.enabled) {
-      findings.push({
-        severity: 'error',
-        code: 'tunnel_via_disabled',
-        message: `"${tunnel.name}" connects through "${target.name}", which is turned off, so it cannot connect at all.`,
-        pointer,
-        hint: `Turn "${target.name}" on, or choose another way for "${tunnel.name}" to connect.`,
-      });
-      return;
-    }
-
-    // Follow the chain; a tunnel met twice is a loop no unit order can start. A group ends it.
-    const path = [tunnel.id];
-    for (let next: string | undefined = via; next !== undefined && next !== VIA_FAILOVER; ) {
-      if (path.includes(next)) {
+    /*
+     * Follow the chain; something met twice is a loop no unit order can start. `failover` continues at
+     * the egress, because that is what the main selector carries: an OpenVPN tunnel through a group that
+     * goes through the egress, when the tunnel is the egress, is a loop with no `via` naming the tunnel.
+     */
+    const path = [subject.id];
+    const shown = [subject.id];
+    for (let next: string | undefined = via; next !== undefined; ) {
+      let id = next;
+      if (next === VIA_FAILOVER) {
+        if (egress === null) break;
+        id = egress.id;
+        shown.push(`${VIA_FAILOVER} (${id})`);
+      } else {
+        shown.push(id);
+      }
+      if (path.includes(id)) {
         findings.push({
           severity: 'error',
           code: 'tunnel_via_loop',
-          message: `Tunnels connect through each other in a circle: ${[...path, next].join(' → ')}.`,
+          message: `Tunnels and groups connect through each other in a circle: ${shown.join(' → ')}.`,
           pointer,
           hint: 'Let one of them connect directly or through the egress.',
         });
         break;
       }
-      path.push(next);
-      next = viaOf(next);
+      path.push(id);
+      next = viaOf(id);
     }
-  });
+  }
   return findings;
 }
 
@@ -1179,7 +1202,7 @@ function checkCrossReferences({ profile }: InvariantInput): Finding[] {
       findings.push({
         severity: 'error',
         code: 'reserved_tunnel_id',
-        message: `"${VIA_FAILOVER}" is reserved: a tunnel's "via" uses it to mean the egress.`,
+        message: `"${VIA_FAILOVER}" is reserved: a "via" uses it to mean the egress.`,
         pointer: entry.pointer,
         hint: `Rename this ${entry.what}.`,
       });

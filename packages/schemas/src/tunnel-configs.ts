@@ -105,7 +105,7 @@ const OpenVpnFields = {
  * direction that fails loudly. A field belonging to the catalogue rather than the owner does not
  * belong in this file at all.
  */
-/** The value of `OpenVpnConfig.via` that means "through whichever alternative is selected". */
+/** The value of `OpenVpnConfig.via` and `Group.via` that means "through whichever alternative is selected". */
 export const VIA_FAILOVER = 'failover';
 
 export const OpenVpnConfig = Source('person', Type.Object(

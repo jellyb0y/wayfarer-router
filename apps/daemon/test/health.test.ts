@@ -218,7 +218,7 @@ test('a healthy tunnel is taken immediately when the fallback is selected', () =
    */
   const decision = decideSelection({
     current: 'block',
-    health: [{ tunnelId: 'hq', medianMs: 196, jitterMs: 4, lossPercent: 0, healthy: true, failed: [] }],
+    health: [{ tunnelId: 'hq', medianMs: 196, jitterMs: 4, lossPercent: 0, healthy: true, answers: true, failed: [] }],
     priority: ['hq'],
     excluded: [],
     sticky: true,
@@ -233,7 +233,7 @@ test('a healthy tunnel is taken immediately when the fallback is selected', () =
 test('the same holds for the fail-open fallback', () => {
   const decision = decideSelection({
     current: 'direct',
-    health: [{ tunnelId: 'hq', medianMs: 120, jitterMs: 3, lossPercent: 0, healthy: true, failed: [] }],
+    health: [{ tunnelId: 'hq', medianMs: 120, jitterMs: 3, lossPercent: 0, healthy: true, answers: true, failed: [] }],
     priority: [],
     excluded: [],
     sticky: true,
@@ -249,7 +249,7 @@ test('a tunnel removed from the profile does not hold the selection either', () 
   // Same cause: it is no longer measured, so no streak can accumulate against it.
   const decision = decideSelection({
     current: 'deleted-one',
-    health: [{ tunnelId: 'hq', medianMs: 90, jitterMs: 2, lossPercent: 0, healthy: true, failed: [] }],
+    health: [{ tunnelId: 'hq', medianMs: 90, jitterMs: 2, lossPercent: 0, healthy: true, answers: true, failed: [] }],
     priority: ['hq'],
     excluded: [],
     sticky: true,
@@ -265,8 +265,8 @@ test('stickiness still protects a measured tunnel through a bad round', () => {
   const decision = decideSelection({
     current: 'hq',
     health: [
-      { tunnelId: 'hq', medianMs: 900, jitterMs: 400, lossPercent: 50, healthy: false, failed: ['loss'] },
-      { tunnelId: 'spare', medianMs: 100, jitterMs: 2, lossPercent: 0, healthy: true, failed: [] },
+      { tunnelId: 'hq', medianMs: 900, jitterMs: 400, lossPercent: 50, healthy: false, answers: false, failed: ['loss'] },
+      { tunnelId: 'spare', medianMs: 100, jitterMs: 2, lossPercent: 0, healthy: true, answers: true, failed: [] },
     ],
     priority: ['hq', 'spare'],
     excluded: [],
@@ -283,8 +283,8 @@ test('and it gives way once the streak is met', () => {
   const decision = decideSelection({
     current: 'hq',
     health: [
-      { tunnelId: 'hq', medianMs: 900, jitterMs: 400, lossPercent: 50, healthy: false, failed: ['loss'] },
-      { tunnelId: 'spare', medianMs: 100, jitterMs: 2, lossPercent: 0, healthy: true, failed: [] },
+      { tunnelId: 'hq', medianMs: 900, jitterMs: 400, lossPercent: 50, healthy: false, answers: false, failed: ['loss'] },
+      { tunnelId: 'spare', medianMs: 100, jitterMs: 2, lossPercent: 0, healthy: true, answers: true, failed: [] },
     ],
     priority: ['hq', 'spare'],
     excluded: [],
@@ -294,4 +294,117 @@ test('and it gives way once the streak is met', () => {
     onAllDown: 'block',
   });
   assert.equal(decision.select, 'spare');
+});
+
+/* ── the last resort: thresholds rank, only failing to carry traffic refuses it ─────────────── */
+
+/*
+ * 2026-11-19, bench board: group `claude` went `claude-2 → block → claude-2` 23 times in 79 minutes on
+ * readings like "jitter 418ms over 250ms", while `https://claude.ai/` answered through `claude-2` in
+ * 0.7–3.7 s every time. A jitter limit was deciding whether traffic flowed at all.
+ */
+// 60, 80, 900, 950: median 490, inside the latency limit; mean deviation 427.5 ms, over the jitter limit.
+const jittery = (id: string) => summarise({ tunnelId: id, latenciesMs: [60, 80, 900, 950], attempted: 4 }, THRESHOLDS);
+
+test('answering is reported apart from health: jitter fails a tunnel without silencing it', () => {
+  const health = jittery('t');
+  assert.equal(health.healthy, false);
+  assert.equal(health.answers, true, 'it carried every probe');
+  assert.equal(broken('t').answers, false, 'nothing came back');
+  const lossy = summarise({ tunnelId: 't', latenciesMs: [10, 11], attempted: 4 }, THRESHOLDS);
+  assert.equal(lossy.answers, false, 'loss over the limit is a failure to carry traffic, not a ranking');
+  assert.equal(healthy('t', 40).answers, true);
+});
+
+test('the measured case: a silent member and a jittery one choose the jittery one, not block', () => {
+  const decision = decideSelection({
+    ...base,
+    priority: [],
+    health: [broken('claude-1'), jittery('claude-2')],
+    current: 'block',
+  });
+  assert.equal(decision.select, 'claude-2');
+  assert.equal(decision.change, true);
+  assert.match(decision.reason, /nothing is within its limits; chose claude-2, which still answers \(jitter 428ms over 250ms\)/);
+});
+
+test('the last resort is held round after round, however long its fail streak', () => {
+  const decision = decideSelection({
+    ...base,
+    priority: [],
+    health: [broken('claude-1'), jittery('claude-2')],
+    current: 'claude-2',
+    failStreaks: { 'claude-1': 40, 'claude-2': 40 },
+    notAnsweringStreaks: { 'claude-1': 40, 'claude-2': 0 },
+  });
+  assert.equal(decision.select, 'claude-2');
+  assert.equal(decision.change, false);
+  assert.match(decision.reason, /kept claude-2, which still answers/);
+});
+
+test('the last resort survives one silent round, and is let go after its streak', () => {
+  const input = { ...base, priority: [], health: [broken('claude-1'), broken('claude-2')], current: 'claude-2', failStreaks: { 'claude-2': 40 } };
+  const once = decideSelection({ ...input, notAnsweringStreaks: { 'claude-2': 1 } });
+  assert.equal(once.select, 'claude-2', 'one silent round is a bad sample');
+  assert.equal(once.change, false);
+  const twice = decideSelection({ ...input, notAnsweringStreaks: { 'claude-2': 2 } });
+  assert.equal(twice.select, 'block', 'a member that answers nothing still leads to block');
+  assert.match(twice.reason, /nothing answers, and this profile blocks/);
+});
+
+test('without answering streaks a silent current choice is not held as the last resort', () => {
+  // The default must not be a latch: absent means no tolerance, never "held for ever".
+  const decision = decideSelection({ ...base, priority: [], health: [broken('a')], current: 'a', failStreaks: { a: 5 } });
+  assert.equal(decision.select, 'block');
+});
+
+test('a member that turns healthy still wins over the last resort at once', () => {
+  const decision = decideSelection({
+    ...base,
+    priority: [],
+    health: [jittery('claude-2'), healthy('claude-3', 300)],
+    current: 'claude-2',
+    failStreaks: { 'claude-2': 40 },
+    notAnsweringStreaks: {},
+  });
+  assert.equal(decision.select, 'claude-3');
+  assert.equal(decision.change, true);
+});
+
+test('the last resort is not traded for another degraded member that measures better', () => {
+  const worse = summarise({ tunnelId: 'worse', latenciesMs: [100, 120, 1200, 1300], attempted: 4 }, THRESHOLDS);
+  const decision = decideSelection({
+    ...base,
+    priority: [],
+    health: [worse, jittery('better')],
+    current: 'worse',
+    failStreaks: { worse: 9, better: 9 },
+    notAnsweringStreaks: {},
+  });
+  assert.equal(decision.select, 'worse', 'switching between two degraded members buys nothing and costs connections');
+  assert.equal(decision.change, false);
+});
+
+test('among degraded members the operator order comes first, then the score', () => {
+  // 700–730: median 715, jitter 10, score 725. The jittery one scores 490 + 427.5 = 917.5.
+  const slow = summarise({ tunnelId: 'slow', latenciesMs: [700, 710, 720, 730], attempted: 4 }, THRESHOLDS);
+  const ranked = decideSelection({ ...base, priority: ['jit', 'slow'], health: [slow, jittery('jit')], current: null });
+  assert.equal(ranked.select, 'jit', 'the order is the operator’s, also for the last resort');
+  const unranked = decideSelection({ ...base, priority: [], health: [jittery('jit'), slow], current: null });
+  assert.equal(unranked.select, 'slow', 'steady and slow beats fast and erratic, as among healthy ones');
+});
+
+test('a slow egress that answers is kept rather than sent direct', () => {
+  // The main selector's alternatives are only the fallbacks, and `direct` would leave outside the tunnel.
+  const decision = decideSelection({
+    ...base,
+    onAllDown: 'direct',
+    priority: ['hq'],
+    health: [summarise({ tunnelId: 'hq', latenciesMs: [800, 820, 810, 830], attempted: 4 }, THRESHOLDS)],
+    current: 'hq',
+    failStreaks: { hq: 5 },
+    notAnsweringStreaks: { hq: 0 },
+  });
+  assert.equal(decision.select, 'hq');
+  assert.equal(decision.change, false);
 });

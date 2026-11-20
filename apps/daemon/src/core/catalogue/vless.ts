@@ -50,6 +50,9 @@ import { sessionLessFailsClosed, sessionLessLiveness } from './session-less.ts';
 /** The external client, for the configurations the core cannot carry. Named once, here. */
 export const XRAY_BINARY = 'xray';
 
+/** The external client's outbound towards the core's `via` listener, named by `sockopt.dialerProxy`. */
+const XRAY_VIA_TAG = 'via';
+
 /**
  * Fields the proxy core's VLESS outbound defines.
  *
@@ -191,7 +194,7 @@ function nativeOutbound(config: VlessConfig): Record<string, unknown> {
  * on the command line below rather than left to be inferred, because one statement of it is cheap
  * and a silent non-start is not.
  */
-function xrayConfig(config: VlessConfig, port: number, logLevel: CarrierLogLevel = 'warning'): string {
+function xrayConfig(config: VlessConfig, port: number, logLevel: CarrierLogLevel = 'warning', viaPort?: number): string {
   const user: Record<string, unknown> = { id: secretText(config.id) };
   // Always written: Xray 26.3.27 refuses a VLESS user without it ("please add/set "encryption":"none"
   // for every user"), measured on the bench board 2026-10-30 — the parser drops `none`, so an
@@ -263,6 +266,17 @@ function xrayConfig(config: VlessConfig, port: number, logLevel: CarrierLogLevel
     };
   }
 
+  /*
+   * Through another tunnel (`Group.via`): the client cannot name an outbound of the core, so it dials its
+   * server through the core's loopback listener for this group, which the core routes to the target.
+   * `dialerProxy` moves only the client's own connection to its server; what arrives on its inbound still
+   * leaves by `proxy`, the first outbound. Measured on the bench board, 2026-11-19, Xray 26.3.27, with
+   * this shape: the client logged `transport/internet: redirecting request tcp:82.22.50.101:51060 to
+   * egress` (the name that test gave this outbound), and its connection to the server entered the core's
+   * `wf-via-collect-vpn` listener on 127.0.0.1:10800 and left by the main selector.
+   */
+  if (viaPort !== undefined) streamSettings['sockopt'] = { dialerProxy: XRAY_VIA_TAG };
+
   const document = {
     log: { loglevel: logLevel },
     inbounds: [
@@ -283,6 +297,9 @@ function xrayConfig(config: VlessConfig, port: number, logLevel: CarrierLogLevel
         settings: { vnext: [{ address: config.server, port: config.port, users: [user] }] },
         streamSettings,
       },
+      ...(viaPort === undefined
+        ? []
+        : [{ tag: XRAY_VIA_TAG, protocol: 'socks', settings: { servers: [{ address: '127.0.0.1', port: viaPort }] } }]),
     ],
   };
 
@@ -368,11 +385,14 @@ export const vlessEntry: CatalogueEntry<'vless'> = {
     const { carrier } = established;
 
     if (carrier.kind === 'native') {
+      const object = nativeOutbound(config);
+      // Through another tunnel (`Group.via`): the core dials this outbound's server through the target.
+      if (context.via !== undefined) object['detour'] = context.via.detour();
       return {
         ok: true,
         plan: {
           target: 'outbounds',
-          object: nativeOutbound(config),
+          object,
           files: [],
           units: [],
           interfaces: [],
@@ -387,11 +407,13 @@ export const vlessEntry: CatalogueEntry<'vless'> = {
       owner: `tunnel "${context.tunnel.name}"`,
       pointer: `/tunnels/${context.tunnel.index}`,
     });
+    // Asked for after the client's own port, so a member's port does not move when `via` is set.
+    const via = context.via?.listener();
 
     const files: ManagedFile[] = [
       {
         path: configPath,
-        content: xrayConfig(config, port, context.carrierLogLevel),
+        content: xrayConfig(config, port, context.carrierLogLevel, via?.port),
         // 0600: this file carries the account id, and the encryption parameter is key material.
         mode: 0o600,
         credentials: true,
@@ -423,6 +445,7 @@ export const vlessEntry: CatalogueEntry<'vless'> = {
         ],
         interfaces: [],
         carrier,
+        ...(via === undefined ? {} : { coreInbound: via }),
       },
     };
   },

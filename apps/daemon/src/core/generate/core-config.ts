@@ -355,9 +355,13 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
     ),
   ];
 
-  const viaInbounds = [...input.emitted.values()].flatMap((emission) =>
-    emission.coreInbound === undefined ? [] : [emission.coreInbound],
-  );
+  // One per tag: every member of a group with `via` that runs outside the core carries the group's one
+  // listener (`Group.via`), and two inbounds with one tag is a configuration the core refuses.
+  const viaInbounds = [
+    ...new Map(
+      [...input.emitted.values()].flatMap((emission) => (emission.coreInbound === undefined ? [] : [[emission.coreInbound.tag, emission.coreInbound] as const])),
+    ).values(),
+  ];
 
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: true },
@@ -493,8 +497,8 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
       ...(fallThroughDns.length > 0
         ? [{ type: 'socks', tag: FALL_THROUGH_DNS.inbound, listen: FALL_THROUGH_DNS.listen, listen_port: FALL_THROUGH_DNS.port }]
         : []),
-      // A tunnel connecting through another (`OpenVpnConfig.via`): loopback only, so nothing but this
-      // device can use it as a proxy. SOCKS5 here carries UDP as well, which a UDP OpenVPN profile needs.
+      // A tunnel or a group's external members connecting through another (`OpenVpnConfig.via`,
+      // `Group.via`): loopback only, so nothing but this device can use it as a proxy. SOCKS5 here carries UDP as well, which a UDP OpenVPN profile needs.
       ...viaInbounds.map((via) => ({ type: 'socks', tag: via.tag, listen: '127.0.0.1', listen_port: via.port })),
     ],
 

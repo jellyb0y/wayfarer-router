@@ -24,7 +24,9 @@ export function sessionLessLiveness(subject: LivenessSubjectInput): LivenessMeth
 /**
  * The outbound speaks a proxy protocol to a server — the VLESS server, the proxy, or the local external
  * client, whose configuration holds a VLESS outbound and nothing else (`xrayConfig`: no direct outbound
- * to fall back to). A proxy protocol that cannot reach its far end fails the connection; it has no path
+ * to fall back to). With a group's `via` it holds a second, a SOCKS outbound to the core's loopback
+ * listener, but only the VLESS outbound's dialer uses it: with no routing section the client sends its
+ * inbound's traffic to its first outbound, which stays the VLESS one. A proxy protocol that cannot reach its far end fails the connection; it has no path
  * of its own around the server it is configured for.
  */
 export function sessionLessFailsClosed(): string {

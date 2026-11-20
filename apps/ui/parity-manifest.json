@@ -164,6 +164,10 @@
       "screen": "tunnels"
     },
     {
+      "pointer": "/groups/-/via",
+      "screen": "tunnels"
+    },
+    {
       "pointer": "/meta/description",
       "screen": "settings"
     },

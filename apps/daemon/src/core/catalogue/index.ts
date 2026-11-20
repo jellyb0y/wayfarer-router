@@ -36,9 +36,11 @@
  */
 
 import {
+  CORE_TAGS,
   TUNNEL_CONFIGS,
   TUNNEL_PROTOCOL_TITLES,
   TUNNEL_PROTOCOLS,
+  VIA_FAILOVER,
   type TunnelProtocol,
 } from '@wayfarer/schemas';
 import type { DesiredUnit, ManagedFile } from '../desired-state.ts';
@@ -100,6 +102,38 @@ export interface EntryPlanContext {
    * reason a VLESS handshake failed was logged only below `warning`, and reading it took a shell.
    */
   carrierLogLevel?: CarrierLogLevel;
+  /**
+   * What this subject's own connection to its server goes through, when it goes through something:
+   * set for a member of a group with `via` (`Group.via`), absent otherwise.
+   *
+   * An entry handed this must use it — `detour()` for an outbound the core runs, `listener()` for a
+   * client outside the core — or the member is refused (`core/emit.ts`): a `via` ignored by one kind of
+   * member is a connection leaving straight out of the uplink while the profile says otherwise.
+   */
+  via?: ConnectionVia;
+}
+
+/**
+ * How an entry chains its own connection through another outbound of the core.
+ *
+ * Two mechanisms because there are two places a connection can start. An outbound inside the core names
+ * the target as its `detour` and the core dials through it directly. A client outside the core cannot
+ * name a core outbound, so it is given a loopback SOCKS listener of the core's whose traffic the core
+ * routes to the target — the same listener an OpenVPN tunnel with `via` is given.
+ */
+export interface ConnectionVia {
+  /** The core outbound tag to dial through, for an outbound the core runs. */
+  detour(): string;
+  /**
+   * The core's loopback listener for a client outside the core. One per group, shared by its members,
+   * and allocated on the first ask, so a group whose members all run inside the core claims no port.
+   */
+  listener(): CoreInboundClaim;
+}
+
+/** The core outbound a `via` value names: the main selector for `failover`, otherwise the id itself. */
+export function viaOutboundTag(via: string): string {
+  return via === VIA_FAILOVER ? CORE_TAGS.selector : via;
 }
 
 export type CarrierLogLevel = 'debug' | 'info' | 'warning';
@@ -130,7 +164,9 @@ export interface EntryPlan {
   carrier?: CarrierChoice;
   /**
    * An inbound the proxy core must open for this tunnel: a SOCKS listener on loopback whose traffic the
-   * core sends to `outbound`. How a tunnel's own connection goes through another (`OpenVpnConfig.via`).
+   * core sends to `outbound`. How a tunnel's own connection goes through another (`OpenVpnConfig.via`),
+   * and how a group member run outside the core does (`Group.via`, where every such member of the group
+   * carries the same claim and the core opens it once).
    */
   coreInbound?: CoreInboundClaim;
 }

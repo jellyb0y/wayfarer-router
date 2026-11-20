@@ -22,6 +22,7 @@
 
 import {
   decideSelection,
+  lastResortScore,
   score,
   summarise,
   type ProbeThresholds,
@@ -278,7 +279,7 @@ export interface GuardOutcome {
 /** One group's choice this round. */
 export interface GroupOutcome {
   id: string;
-  /** The member its selector is on after this round; `block` when none was healthy. */
+  /** The member its selector is on after this round; `block` when none answered. */
   selected: string | null;
   changed: boolean;
   reason: string;
@@ -309,6 +310,14 @@ export function createWatchdog(deps: WatchdogDeps): {
   const silentStreaks: Record<string, number> = {};
   /** Members this process has seen healthy at least once; only those are protected by stickiness. */
   const everHealthy = new Set<string>();
+  /**
+   * Consecutive rounds a tunnel has not answered in the sense of `TunnelHealth.answers` (nothing came back,
+   * or loss over its limit). Not `silentStreaks`, which counts only rounds where *nothing* came back and
+   * belongs to `Group.preferred`. This one decides how long a last-resort choice is held.
+   */
+  const notAnswering: Record<string, number> = {};
+  /** Members this process has seen answer at least once; the last-resort hold protects only those. */
+  const everAnswered = new Set<string>();
   /** Consecutive dead readings per guarded tunnel, for the owner to read; nothing acts on them. */
   const guardStreaks: Record<string, number> = {};
   /** What each guarded tunnel last read as, so a transition is recorded and a steady state is not. */
@@ -785,6 +794,8 @@ export function createWatchdog(deps: WatchdogDeps): {
       failStreaks[outbound] = entry.healthy ? 0 : (failStreaks[outbound] ?? 0) + 1;
       silentStreaks[outbound] = entry.medianMs === null ? (silentStreaks[outbound] ?? 0) + 1 : 0;
       if (entry.healthy) everHealthy.add(outbound);
+      notAnswering[outbound] = entry.answers ? 0 : (notAnswering[outbound] ?? 0) + 1;
+      if (entry.answers) everAnswered.add(outbound);
 
       /*
        * News only — and a tunnel that is broken the **first** time it is seen is news. A first sighting
@@ -844,8 +855,10 @@ export function createWatchdog(deps: WatchdogDeps): {
     /*
      * Each group: stay on its member while it is healthy (sticky, with `failStreak`), otherwise the
      * healthy member with the best score. No order is consulted — there is none: a group's members are
-     * whatever its feed offers. With nothing healthy the group's selector goes to `block`, and the main
-     * selector or the group's guard decides what that means for its traffic.
+     * whatever its feed offers. With nothing healthy, a member that still answers is chosen and held
+     * (2026-11-19, see "Thresholds rank" in `health.ts`); only with nothing answering does the group's
+     * selector go to `block`, and the main selector or the group's guard decides what that means for its
+     * traffic.
      */
     const groupOutcomes: GroupOutcome[] = [];
     /*
@@ -930,6 +943,16 @@ export function createWatchdog(deps: WatchdogDeps): {
           ? { ...failStreaks, [current]: Math.max(failStreaks[current] ?? 0, policy.probes.failStreak) }
           : failStreaks;
       /*
+       * The same reasoning for the last-resort hold: a first member that has never answered must not be
+       * held as "the one that still answers" for `failStreak` rounds after a core restart. Without this,
+       * the measured case of 2026-11-19 (`claude-1` silent and listed first, `claude-2` answering outside
+       * its jitter limit) would start every restart on `claude-1` for a minute or more.
+       */
+      const silences =
+        current !== null && current !== 'block' && everAnswered.has(current) === false
+          ? { ...notAnswering, [current]: Math.max(notAnswering[current] ?? 0, policy.probes.failStreak) }
+          : notAnswering;
+      /*
        * A member a person chose is held while it answers at all, and returned to as soon as it does; only
        * a member that has answered nothing for `failStreak` rounds is let go — see `Group.preferred`.
        */
@@ -941,7 +964,7 @@ export function createWatchdog(deps: WatchdogDeps): {
             select: chosen.tunnelId,
             change: current !== chosen.tunnelId,
             reason: current === chosen.tunnelId ? 'the chosen member answers' : 'the chosen member answers, so the group goes back to it',
-            considered: members.map((entry) => ({ tunnelId: entry.tunnelId, healthy: entry.healthy, score: score(entry), excluded: false })),
+            considered: members.map((entry) => ({ tunnelId: entry.tunnelId, healthy: entry.healthy, answers: entry.answers, score: score(entry), excluded: false })),
           }
         : decideSelection({
             priority: [],
@@ -952,6 +975,7 @@ export function createWatchdog(deps: WatchdogDeps): {
             onAllDown: 'block',
             failStreaks: streaks,
             failStreak: policy.probes.failStreak,
+            notAnsweringStreaks: silences,
           });
       if (!decision.change) {
         groupOutcomes.push({ id: set.group.id, selected: current, changed: false, reason: decision.reason, members });
@@ -1005,8 +1029,15 @@ export function createWatchdog(deps: WatchdogDeps): {
 
     /*
      * The main selector holds the egress and the fallback, and nothing else (`generate/core-config.ts`).
-     * A group egress counts as healthy while any of its members is; a tunnel egress is its own reading.
-     * The same sticky rule applies, so one bad round never sends everything to the fallback.
+     * A group egress counts as healthy while any of its members is, and as answering while any of its
+     * members answers; a tunnel egress is its own reading. The same sticky rule applies, so one bad round
+     * never sends everything to the fallback.
+     *
+     * The last resort applies here too, deliberately. The main selector's only alternatives to the egress
+     * are `block` and `direct`: a slow egress that carries traffic beats refusing it, and beats sending it
+     * outside the tunnel by more. Leaving the main selector on the quality verdict would also undo the
+     * group's own last resort — the group would hold its answering member while the main selector moved
+     * everything to the fallback past it.
      */
     const egressHealth: TunnelHealth | undefined =
       egress.kind === 'tunnel'
@@ -1014,13 +1045,23 @@ export function createWatchdog(deps: WatchdogDeps): {
         : (() => {
             const members = groupOutcomes.find((outcome) => outcome.id === egress.id)?.members ?? [];
             if (members.length === 0) return undefined;
-            const best = [...members].sort((a, b) => score(a) - score(b))[0]!;
-            return { ...best, tunnelId: egress.id, healthy: members.some((entry) => entry.healthy) };
+            // Infinity - Infinity is NaN, which `sort` reads as "equal"; compared explicitly instead.
+            const byRank = (x: number, y: number): number => (x === y ? 0 : x < y ? -1 : 1);
+            const best = [...members].sort((a, b) => byRank(score(a), score(b)) || byRank(lastResortScore(a), lastResortScore(b)))[0]!;
+            return {
+              ...best,
+              tunnelId: egress.id,
+              healthy: members.some((entry) => entry.healthy),
+              answers: members.some((entry) => entry.answers),
+            };
           })();
     if (egressHealth === undefined) {
       return { health, selected: current, changed: false, reason: `the egress ${egress.id} was not measured`, guards: guardOutcomes, groups: groupOutcomes };
     }
-    if (egress.kind === 'group') failStreaks[egress.id] = egressHealth.healthy ? 0 : (failStreaks[egress.id] ?? 0) + 1;
+    if (egress.kind === 'group') {
+      failStreaks[egress.id] = egressHealth.healthy ? 0 : (failStreaks[egress.id] ?? 0) + 1;
+      notAnswering[egress.id] = egressHealth.answers ? 0 : (notAnswering[egress.id] ?? 0) + 1;
+    }
 
     const decision = decideSelection({
       priority: [egress.id],
@@ -1031,6 +1072,7 @@ export function createWatchdog(deps: WatchdogDeps): {
       onAllDown: policy.onAllDown,
       failStreaks,
       failStreak: policy.probes.failStreak,
+      notAnsweringStreaks: notAnswering,
     });
 
     if (!decision.change) {

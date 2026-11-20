@@ -592,7 +592,9 @@ export const Policy = Source('person', Type.Object(
     egress: Type.Optional(Identifier),
     /**
      * Stay on a group's current member while it is healthy. When it is not, move to the healthy member
-     * with the best score (latency, jitter and loss — `core/health.ts`).
+     * with the best score (latency, jitter and loss — `core/health.ts`). When no member is healthy, stay
+     * on — or move to — one that still answers; only with none answering does the fallback apply
+     * (2026-11-19, docs/04 "The last resort").
      */
     sticky: Type.Boolean({ default: true }),
     probes: Type.Object(
@@ -640,7 +642,13 @@ export const Policy = Source('person', Type.Object(
       },
       { additionalProperties: false },
     ),
-    /** What unmatched traffic does when the egress has no healthy member, or there is no egress. */
+    /**
+     * What unmatched traffic does when nothing in the egress answers, or there is no egress.
+     *
+     * *Corrected 2026-11-19:* this used to read "has no healthy member", and the watchdog did exactly
+     * that — so an egress outside its jitter limit but carrying traffic was blocked. Thresholds rank; only
+     * a failure to carry traffic reaches this fallback (docs/04 "The last resort").
+     */
     onAllDown: Type.Union([Type.Literal('block'), Type.Literal('direct')], { default: 'block' }),
   },
   { additionalProperties: false, $id: 'Policy' },
@@ -1109,7 +1117,8 @@ export type GroupLayout = Static<typeof GroupLayout>;
  * traffic on one healthy member (sticky) and moves it when that member dies.
  *
  * A group is used the way a tunnel is: named by `/policy/egress` it carries everything no rule names;
- * with `resources` it carries those destinations; named by a rule or by an OpenVPN `via` it carries that.
+ * with `resources` it carries those destinations; named by a rule or by a `via` (an OpenVPN tunnel's or
+ * another group's) it carries that. With a `via` of its own, its members connect through what it names.
  *
  * Kept **in the profile** rather than in device state: the subscription is configuration, it must travel
  * with the document, and the URL is a secret. The members travel too, so a document moved to another
@@ -1156,7 +1165,8 @@ export const Group = Type.Object(
      * the feed), and absent means the core starts on the feed's default.
      *
      * Not the same as sticky. Sticky keeps whatever the group is on while it is healthy, and once it has
-     * moved it stays where it moved; a member that fails on jitter alone counts as failed. A chosen member
+     * moved it stays where it moved; a member that fails on jitter alone counts as failed while another
+     * member is within its limits (with none, a member that answers is kept — 2026-11-19). A chosen member
      * is held while it answers at all — jitter and latency do not move it — and when it has answered
      * nothing for `failStreak` rounds the group goes to the best other member and **comes back** the
      * first round it answers again. Asked for on 2026-11-02: the watchdog kept a group on Germany, the
@@ -1167,6 +1177,18 @@ export const Group = Type.Object(
      * takes the choice with it (`core/subscriptions.ts`).
      */
     preferred: Type.Optional(Source('person', Identifier)),
+    /**
+     * What the members' own connections to their servers go through, with the value space of
+     * `OpenVpnConfig.via`: absent, straight out of the uplink; `failover`, through whichever alternative
+     * the device has selected; a tunnel or group id, through that one only.
+     *
+     * Asked for on 2026-11-19: the owner wanted a group to connect over another tunnel the way an OpenVPN
+     * tunnel already could. On the group rather than on a member, because members are the feed's and a
+     * refresh replaces them; a setting on a member would be typed over by the next refresh. How each kind
+     * of member is chained is the daemon's (`core/emit.ts`), and the health probes of the members take the
+     * same path, which is the point: a member is healthy when it answers by the way it is actually used.
+     */
+    via: Type.Optional(Source('person', Type.String({ minLength: 1, maxLength: 64 }))),
     /**
      * What the device has learned by fetching it. Observations, not intent — kept here so a profile
      * moved to another device arrives honest about never having been refreshed *there*.

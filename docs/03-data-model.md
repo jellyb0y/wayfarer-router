@@ -220,12 +220,23 @@ the export format, so there is no second serialisation that can drift.
 
 Two things carry traffic. A **tunnel** is a person's: one endpoint, written by hand. A **group** is a
 subscription: its members are the nodes the feed offers now, and the device keeps the group's traffic on
-one healthy member and moves it when that member fails (`04-tunnels-and-protocols.md`, "Groups").
+one healthy member and moves it when that member fails; with no member healthy it keeps the traffic on a
+member that still answers rather than blocking it (`04-tunnels-and-protocols.md`, "Groups" and "The last
+resort", 2026-11-19).
 
 Either can be the **egress** — `policy.egress`, one id, where traffic no rule names goes. Either can carry
 **resources**, the destinations the `tunnel-resources` anchor routes to it. Either can be named by a
-rule or by an OpenVPN `via`. Ids share one namespace with group members, because every one is an outbound
+rule or by a `via`. Ids share one namespace with group members, because every one is an outbound
 tag.
+
+**`via`: what a connection to the server goes through.** One optional string, on a plain OpenVPN tunnel's
+`config` and (since 2026-11-19) on a group: absent, straight out of the uplink; `failover`, through
+whichever alternative the device has selected; a tunnel or group id, through that one only. On a group it
+applies to every member, because the members are the feed's and a refresh replaces them — a setting kept on
+a member would be typed over. An optional field, so no schema version change and no migration: a document
+without it means what it meant before. `failover` is reserved as an id for that reason. How it is carried,
+and what is refused, is in `04-tunnels-and-protocols.md`, "A tunnel that connects through another" and "A
+group that connects through another".
 
 Until schema 9 a tunnel had a `role` — `alternative` joined a failover list (`policy.priority`,
 `policy.excluded`), `resource` was reached by rules — and each node of a subscription was a tunnel of its

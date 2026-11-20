@@ -29,19 +29,22 @@
  * subset of reality is one that passes on the day it matters.
  */
 
-import { FALL_THROUGH_DNS, isStoredSecret, isTunnelProtocol, TUNNEL_CONFIGS, type ProfileDocument } from '@wayfarer/schemas';
+import { FALL_THROUGH_DNS, isStoredSecret, isTunnelProtocol, TUNNEL_CONFIGS, VIA_FAILOVER, type ProfileDocument } from '@wayfarer/schemas';
 import type { JsonSchemaNode, ValidatorCache } from '@wayfarer/protocols';
 import {
   catalogueEntry,
   outsideCatalogue,
+  viaOutboundTag,
   type CarrierChoice,
+  type ConnectionVia,
+  type CoreInboundClaim,
   type CoreCapabilities,
   type CarrierLogLevel,
   type EntryPlanContext,
   type InstalledBinaries,
 } from './catalogue/index.ts';
 import type { TunnelEmission } from './planner.ts';
-import { withMembersAsTunnels } from './groups.ts';
+import { groupOfMember, withMembersAsTunnels } from './groups.ts';
 
 /** The loopback ports this daemon hands out. Stated once, and reported in the message when it runs out. */
 const PORT_RANGE = { first: 10_800, last: 10_899 } as const;
@@ -123,6 +126,45 @@ export function emitTunnels(raw: EmitInput): EmitResult {
     );
   };
 
+  /*
+   * A group's `via`, handed to each of its members as `EntryPlanContext.via`. The listener is one per
+   * group and allocated on the first member that asks for it — after that member's own port, so a profile
+   * without `via` hands out exactly the ports it did before the field existed.
+   */
+  const groups = raw.profile.groups ?? [];
+  const groupOf = groupOfMember(raw.profile);
+  const listeners = new Map<string, CoreInboundClaim>();
+  const viaForMember = (memberId: string): (ConnectionVia & { used: boolean; groupIndex: number }) | undefined => {
+    const groupIndex = groups.findIndex((group) => group.id === groupOf.get(memberId));
+    const group = groups[groupIndex];
+    if (group?.via === undefined) return undefined;
+    const target = group.via;
+    const handle = {
+      used: false,
+      groupIndex,
+      detour: (): string => {
+        handle.used = true;
+        return viaOutboundTag(target);
+      },
+      listener: (): CoreInboundClaim => {
+        handle.used = true;
+        const existing = listeners.get(group.id);
+        if (existing !== undefined) return existing;
+        const claim = {
+          tag: `wf-via-${group.id}`,
+          port: allocatePort({
+            owner: `the core's listener for group "${group.name}" connecting through ${target === VIA_FAILOVER ? 'the selected alternative' : `"${target}"`}`,
+            pointer: `/groups/${String(groupIndex)}/via`,
+          }),
+          outbound: viaOutboundTag(target),
+        };
+        listeners.set(group.id, claim);
+        return claim;
+      },
+    };
+    return handle;
+  };
+
   input.profile.tunnels.forEach((tunnel, index) => {
     if (!tunnel.enabled) return;
 
@@ -158,12 +200,15 @@ export function emitTunnels(raw: EmitInput): EmitResult {
      */
     const entry = catalogueEntry(tunnel.protocol);
 
+    // Members come after the person's own tunnels (`core/groups.ts`); a person's tunnel never has a group's `via`.
+    const via = index >= raw.profile.tunnels.length ? viaForMember(tunnel.id) : undefined;
     const context: EntryPlanContext = {
       tunnel: { id: tunnel.id, name: tunnel.name, index },
       core: input.core,
       installed: input.installed,
       allocatePort,
       ...(input.carrierLogLevel === undefined ? {} : { carrierLogLevel: input.carrierLogLevel }),
+      ...(via === undefined ? {} : { via }),
     };
 
     const planned = entry.plan(tunnel.config, context);
@@ -174,6 +219,23 @@ export function emitTunnels(raw: EmitInput): EmitResult {
         protocol: planned.refusal.protocol,
         pointer: planned.refusal.pointer,
         reason: planned.refusal.reason,
+      });
+      return;
+    }
+    /*
+     * An entry that was handed a `via` and used neither mechanism would run a member that leaves straight
+     * out of the uplink while its group says otherwise. Every entry a feed can deliver today uses one;
+     * this is what keeps a protocol added later from ignoring the setting silently.
+     */
+    if (via !== undefined && !via.used) {
+      refusals.push({
+        tunnelId: tunnel.id,
+        tunnelName: tunnel.name,
+        protocol: tunnel.protocol,
+        pointer: `/groups/${String(via.groupIndex)}/via`,
+        reason:
+          `"${tunnel.name}" is a ${entry.title} member of a group that connects through another tunnel, and ` +
+          'this build cannot route a member of that kind through one. It is left out rather than run directly.',
       });
       return;
     }

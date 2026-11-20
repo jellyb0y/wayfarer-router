@@ -95,7 +95,15 @@ export const hysteria2Entry: CatalogueEntry<'hysteria2'> = {
 
     return {
       ok: true,
-      plan: { target: 'outbounds', object: hysteria2Outbound(config), files: [], units: [], interfaces: [] },
+      plan: {
+        target: 'outbounds',
+        // Through another tunnel (`Group.via`): the core dials the server through the target. QUIC is UDP,
+        // so the target must carry UDP; untested on hardware.
+        object: { ...hysteria2Outbound(config), ...(context.via === undefined ? {} : { detour: context.via.detour() }) },
+        files: [],
+        units: [],
+        interfaces: [],
+      },
     };
   },
 

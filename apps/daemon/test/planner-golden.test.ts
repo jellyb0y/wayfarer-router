@@ -599,6 +599,37 @@ function render(scenario: (typeof SCENARIOS)[number]): string {
   SCENARIOS.push({ ...everything, name: 'openvpn-via-failover', profile: { ...everything.profile, tunnels } });
 }
 
+/*
+ * The same tunnels with the group connecting through the selected alternative (`Group.via`), and a second
+ * member that only the external client can carry. What it pins: the native member's `detour`, the external
+ * member's `dialerProxy` and its outbound to the group's listener, the listener's claimed port after the
+ * member's own, and the core's one inbound and rule for the group.
+ */
+{
+  const everything = SCENARIOS.find((scenario) => scenario.name === 'tunnels-kill-switch-off');
+  if (everything === undefined) throw new Error('the kill-switch-off scenario is missing');
+  const groups = (everything.profile.groups ?? []).map((group, index) =>
+    index !== 0
+      ? group
+      : {
+          ...group,
+          via: 'failover',
+          members: [
+            ...group.members,
+            {
+              id: 'feed-2',
+              name: 'Feed node over xhttp',
+              node: 'vless://198.51.100.12:443',
+              protocol: 'vless' as const,
+              config: { server: '198.51.100.12', port: 443, id: 'a-placeholder-account', network: 'xhttp' as const, security: 'tls' as const, path: '/x' },
+            },
+          ],
+        },
+  );
+  if (groups.length === 0) throw new Error('the scenario has no group to route through the selection');
+  SCENARIOS.push({ ...everything, name: 'group-via-failover', profile: { ...everything.profile, groups } as typeof everything.profile });
+}
+
 for (const scenario of SCENARIOS) {
   test(`golden: ${scenario.name}`, () => {
     const rendered = render(scenario);

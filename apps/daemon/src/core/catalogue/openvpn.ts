@@ -6,10 +6,10 @@
  * declares so the planner can route through it before it exists. Nothing here is a field.
  */
 
-import { CORE_TAGS, VIA_FAILOVER, type OpenVpnConfig } from '@wayfarer/schemas';
+import { VIA_FAILOVER, type OpenVpnConfig } from '@wayfarer/schemas';
 import { interfaceNameFromTag } from '../binding.ts';
 import { PATHS, type ManagedFile } from '../desired-state.ts';
-import type { CatalogueEntry, CoreInboundClaim, EntryPlanContext, EntryPlanResult, LivenessSubjectInput } from './index.ts';
+import { viaOutboundTag, type CatalogueEntry, type CoreInboundClaim, type EntryPlanContext, type EntryPlanResult, type LivenessSubjectInput } from './index.ts';
 import type { LivenessMethod } from '../liveness.ts';
 import { ovpnFiles } from './ovpn.ts';
 import { secretText } from './values.ts';
@@ -46,7 +46,7 @@ function viaInbound(via: string, context: EntryPlanContext): CoreInboundClaim {
       owner: `the core's listener for "${context.tunnel.name}" connecting through ${via === VIA_FAILOVER ? 'the selected alternative' : `"${via}"`}`,
       pointer: `/tunnels/${context.tunnel.index}/config/via`,
     }),
-    outbound: via === VIA_FAILOVER ? CORE_TAGS.selector : via,
+    outbound: viaOutboundTag(via),
   };
 }
 

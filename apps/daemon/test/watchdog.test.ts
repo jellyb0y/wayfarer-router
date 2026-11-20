@@ -272,6 +272,62 @@ test('a choice naming no member of the group is no choice', async () => {
   assert.deepEqual(selected, ['b']);
 });
 
+/*
+ * 2026-11-19, bench board: `claude-1` answers nothing, `claude-2` carries traffic outside its jitter limit
+ * ("jitter 418ms over 250ms"). The group flipped `claude-2 → block → claude-2` 23 times in 79 minutes and
+ * clients were reset by the core's `block` outbound. One jittery round here: median 490, deviation 427.5.
+ */
+const JITTERY_ROUND = [60, 80, 900, 950];
+const rounds = (round: (number | null)[], count: number): (number | null)[] => Array.from({ length: count }, () => round).flat();
+
+test('a jittery member that answers is chosen and held, not traded for block (2026-11-19)', async () => {
+  const { watchdog, selected, mainSelected, events } = harness({
+    delays: { 'claude-1': [null], 'claude-2': rounds(JITTERY_ROUND, 8) },
+    // A core starts the group on its first member, which here is the silent one.
+    now: 'claude-1',
+  });
+  for (let round = 0; round < 8; round += 1) await watchdog.runOnce();
+  assert.deepEqual(selected, ['claude-2'], 'one move, off the silent member, and none after');
+  assert.deepEqual(mainSelected, [], 'the egress is not sent to the fallback past a group that answers');
+  const switched = events.find((event) => event.kind === 'health.switched');
+  assert.match(switched?.summary ?? '', /chose claude-2, which still answers \(jitter 428ms over 250ms\)/);
+});
+
+test('a jittery member that answers takes the group back from block at once', async () => {
+  const { watchdog, selected } = harness({ delays: { 'claude-1': [null], 'claude-2': rounds(JITTERY_ROUND, 4) }, now: 'block' });
+  await watchdog.runOnce();
+  assert.deepEqual(selected, ['claude-2']);
+});
+
+test('the last resort gives way to a member that turns healthy', async () => {
+  const delays = { a: rounds(JITTERY_ROUND, 6), b: [...rounds([null], 8), ...rounds([30, 31, 32, 30], 4)] };
+  const { watchdog, selected } = harness({ delays, now: 'a' });
+  await watchdog.runOnce(); // a answers, b silent: a is held
+  await watchdog.runOnce();
+  assert.deepEqual(selected, []);
+  await watchdog.runOnce(); // b healthy
+  assert.deepEqual(selected, ['b']);
+});
+
+test('the last resort is held through one silent round and let go after its streak', async () => {
+  const delays = { a: [...JITTERY_ROUND, null], b: [null] };
+  const { watchdog, selected, mainSelected } = harness({ delays, now: 'a' });
+  await watchdog.runOnce(); // a answers outside its limits: held
+  await watchdog.runOnce(); // a silent once: held
+  assert.deepEqual(selected, []);
+  assert.deepEqual(mainSelected, []);
+  await watchdog.runOnce(); // a silent twice: nothing answers
+  assert.deepEqual(selected, ['block']);
+  assert.deepEqual(mainSelected, ['block']);
+});
+
+test('a group whose members only ever answered nothing still goes to block', async () => {
+  const { watchdog, selected } = harness({ delays: { 'claude-1': [null], 'claude-2': [null] }, now: 'claude-1' });
+  await watchdog.runOnce();
+  await watchdog.runOnce();
+  assert.deepEqual(selected, ['block']);
+});
+
 test('a group that recovers takes the egress back from the fallback', async () => {
   const delays: Record<string, (number | null)[]> = { a: [null, null, null, null, null, null, null, null, 20, 21, 22, 20] };
   const { watchdog, mainSelected } = harness({ delays, now: 'a' });

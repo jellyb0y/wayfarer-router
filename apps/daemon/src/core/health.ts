@@ -16,6 +16,21 @@
  * the usable ones is best", which is what choosing needs. Collapsing them into one number loses the
  * first question — a weighted sum can always be dragged back over the line by a good median.
  *
+ * ## Thresholds rank; only failing to carry traffic refuses it
+ *
+ * "Is this usable at all" turned out to be two questions, and answering both with the quality thresholds
+ * was a defect. Over a latency or jitter limit means *prefer another member* — a sensible thing to say
+ * when there is one within its limits. When there is none, the same verdict used to mean *refuse the
+ * traffic*, and a ranking threshold decided an availability question it was never asked.
+ *
+ * Measured on the bench board, 2026-11-19, 15:13–16:32 MSK: group `claude` (one member answering nothing,
+ * one working) went `claude-2 → block → claude-2` 23 times, every 2–10 minutes, on readings such as
+ * "jitter 418ms over 250ms" — while `https://claude.ai/` answered through `claude-2`'s own local SOCKS port
+ * in 0.7–3.7 s every time, and clients were reset by the core's `block` outbound. So when nothing is within
+ * its limits, a member that still **answers** (`TunnelHealth.answers`) is chosen before the fallback, and
+ * only a member that has stopped answering can lead to `block` or `direct`. The guarded-tunnel case of
+ * 2026-09-21 (`judgeReachability`) is the same trap, found first.
+ *
  * ## Why stickiness is not hysteresis on the score
  *
  * Switching costs every live connection through the tunnel. So a healthy current choice is kept even when
@@ -59,6 +74,16 @@ export interface TunnelHealth {
   jitterMs: number | null;
   lossPercent: number;
   healthy: boolean;
+  /**
+   * Whether it carries traffic at all: at least one probe came back, and no more were lost than
+   * `maxLossPercent` allows. Latency and jitter are **not** part of it.
+   *
+   * `healthy` implies it; the converse is the point. A member that answers outside its latency or jitter
+   * limits is a worse member, not a dead one, and when nothing better exists it is still better than
+   * refusing the traffic (`block`) or sending it outside the tunnel (`direct`). Loss belongs here for the
+   * reason given in `judgeReachability`: a lost probe is a request the tunnel failed to carry.
+   */
+  answers: boolean;
   /** Which thresholds it failed, in words, for the event ring and the interface. */
   failed: string[];
 }
@@ -94,7 +119,8 @@ export function summarise(result: ProbeResult, thresholds: ProbeThresholds): Tun
     }
   }
 
-  return { tunnelId: result.tunnelId, medianMs, jitterMs, lossPercent, healthy: failed.length === 0, failed };
+  const answers = answered.length > 0 && lossPercent <= thresholds.maxLossPercent;
+  return { tunnelId: result.tunnelId, medianMs, jitterMs, lossPercent, healthy: failed.length === 0, answers, failed };
 }
 
 /* ── availability, which is a different question from quality ────────────────────────────── */
@@ -181,6 +207,18 @@ export function score(health: TunnelHealth): number {
   return health.medianMs + (health.jitterMs ?? 0) + health.lossPercent * 20;
 }
 
+/**
+ * The same weights, for the last resort: ranks members that answer but are outside their limits.
+ *
+ * Kept apart from `score` on purpose. `score` is Infinity for anything unhealthy so that a degraded member
+ * can never win against a healthy one on a good median, and that guarantee is worth more than one formula.
+ * This one is consulted only after every healthy candidate has been ruled out.
+ */
+export function lastResortScore(health: TunnelHealth): number {
+  if (!health.answers || health.medianMs === null) return Number.POSITIVE_INFINITY;
+  return health.medianMs + (health.jitterMs ?? 0) + health.lossPercent * 20;
+}
+
 export interface SelectionInput {
   /** Tunnel ids in the operator's preference order. Their order is honoured over any measurement. */
   priority: string[];
@@ -196,6 +234,15 @@ export interface SelectionInput {
   failStreaks: Record<string, number>;
   /** How many consecutive failures are needed before a healthy-looking choice is abandoned. */
   failStreak: number;
+  /**
+   * Consecutive rounds each tunnel has not answered (`answers` false). Lets a current choice that is the
+   * last resort survive one silent round, as `failStreaks` lets a healthy one survive one bad round.
+   *
+   * Absent for a tunnel means *no tolerance*: a current choice that does not answer this round is not
+   * held as the last resort. That default can only cost one round of `block`; the opposite default would
+   * hold a member that never answers for ever.
+   */
+  notAnsweringStreaks?: Record<string, number>;
 }
 
 export interface SelectionDecision {
@@ -205,7 +252,7 @@ export interface SelectionDecision {
   change: boolean;
   reason: string;
   /** Considered in the order they were considered, for the event ring. */
-  considered: { tunnelId: string; healthy: boolean; score: number; excluded: boolean }[];
+  considered: { tunnelId: string; healthy: boolean; answers: boolean; score: number; excluded: boolean }[];
 }
 
 /**
@@ -216,6 +263,11 @@ export interface SelectionDecision {
  * that reordered it because a lower choice measured 8 ms faster would be substituting its own judgement
  * for theirs on a question measurement cannot answer. So the choice is *the first healthy tunnel in their
  * order*, and the score only breaks ties among tunnels they did not rank.
+ *
+ * **When nothing is within its limits, a tunnel that still answers is chosen before the fallback** — by
+ * the same order, then by `lastResortScore` — and while it keeps answering it is held there (with
+ * `sticky`) rather than traded for another degraded one or for `block`. A tunnel that becomes healthy still
+ * wins at once. See "Thresholds rank" at the top of this file for the measurement behind this.
  */
 export function decideSelection(input: SelectionInput): SelectionDecision {
   const excluded = new Set(input.excluded);
@@ -224,11 +276,19 @@ export function decideSelection(input: SelectionInput): SelectionDecision {
   const considered = input.health.map((entry) => ({
     tunnelId: entry.tunnelId,
     healthy: entry.healthy,
+    answers: entry.answers,
     score: score(entry),
     excluded: excluded.has(entry.tunnelId),
   }));
 
   const usable = (id: string): boolean => !excluded.has(id) && byId.get(id)?.healthy === true;
+  const answering = (id: string): boolean => !excluded.has(id) && byId.get(id)?.answers === true;
+  const nothingUsable = !input.health.some((entry) => usable(entry.tunnelId));
+  /** Why it is outside its limits, for the reason string: the ring must say what was traded away. */
+  const outside = (id: string): string => {
+    const failed = byId.get(id)?.failed ?? [];
+    return failed.length === 0 ? '' : ` (${failed.join('; ')})`;
+  };
 
   /**
    * Whether the thing currently selected is one of the tunnels being measured.
@@ -270,6 +330,25 @@ export function decideSelection(input: SelectionInput): SelectionDecision {
         considered,
       };
     }
+    /*
+     * The last resort is held as well, or it flaps. Without this, a degraded current choice would be
+     * re-ranked against every other degraded one each round, and — the case that matters — one silent
+     * round after its fail streak was long spent would send everything to `block` until the next round
+     * brought it back. It is held while nothing is within its limits and it has not gone `failStreak`
+     * rounds without answering. Anything healthy is still taken at once, below.
+     */
+    const silent = input.notAnsweringStreaks?.[input.current] ?? (currentHealth?.answers === true ? 0 : input.failStreak);
+    if (nothingUsable && (currentHealth?.answers === true || silent < input.failStreak)) {
+      return {
+        select: input.current,
+        change: false,
+        reason:
+          currentHealth?.answers === true
+            ? `nothing is within its limits; kept ${input.current}, which still answers${outside(input.current)}`
+            : `nothing is within its limits; ${input.current} did not answer ${silent} round(s), and ${input.failStreak} in a row are needed before leaving it`,
+        considered,
+      };
+    }
   }
 
   // The operator's order first, and only theirs.
@@ -299,13 +378,34 @@ export function decideSelection(input: SelectionInput): SelectionDecision {
     };
   }
 
+  /*
+   * Nothing is within its limits. A tunnel that still answers carries traffic, slowly or unevenly, and
+   * that beats refusing it — and beats sending it direct by more, because direct leaves outside the
+   * tunnel. Same precedence as above: the operator's order, then the score, here the last-resort one.
+   */
+  const rankedAnswering = input.priority.find((id) => answering(id));
+  const lastResort =
+    rankedAnswering ??
+    input.health
+      .filter((entry) => answering(entry.tunnelId) && !input.priority.includes(entry.tunnelId))
+      // Finite for every entry here: `answers` implies at least one answer, so a median.
+      .sort((a, b) => lastResortScore(a) - lastResortScore(b))[0]?.tunnelId;
+  if (lastResort !== undefined) {
+    return {
+      select: lastResort,
+      change: lastResort !== input.current,
+      reason: `nothing is within its limits; chose ${lastResort}, which still answers${outside(lastResort)}`,
+      considered,
+    };
+  }
+
   return {
     select: input.onAllDown,
     change: input.onAllDown !== input.current,
     reason:
       input.onAllDown === 'block'
-        ? 'nothing is healthy, and this profile blocks rather than leaking traffic outside the tunnel'
-        : 'nothing is healthy, and this profile is configured to send traffic direct rather than block it',
+        ? 'nothing answers, and this profile blocks rather than leaking traffic outside the tunnel'
+        : 'nothing answers, and this profile is configured to send traffic direct rather than block it',
     considered,
   };
 }
