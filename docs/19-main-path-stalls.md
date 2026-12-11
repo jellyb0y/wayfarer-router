@@ -146,6 +146,14 @@ November, dialled through this group — on a member the feed's `urltest` had mo
 which so far carried little else. One destination that does not answer is that destination's fault,
 so senders are now counted by destination: three different ones, not three connections.
 
+**A third, at 15:35:47, and what was changed for it.** Three destinations sent and nothing arrived for
+9 s through a member the feed's `urltest` had moved to a minute before; a request crossed it in 208 ms,
+and the core's connection table half a minute later showed megabytes arriving through it. A member that
+carries little can be quiet for 9 s. The watch never acted on any of the three — a member that answers
+a request is left alone — but each was a line in the ring saying something was wrong. `egress.one-way`
+is now written only when it is judged twice in a row with nothing arriving in between, which is at
+least 30 s of it.
+
 ## 2026-12-11: two resolvers asked at once (H2), and what was measured to choose it
 
 **The decision.** `dns.overTunnelAlso` is an optional second resolver for tunnelled names. With it the

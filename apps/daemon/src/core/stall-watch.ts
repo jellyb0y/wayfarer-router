@@ -54,8 +54,8 @@
  *   timeout;
  * * the test fails and nothing moves — no other member is better; nothing is closed, because the
  *   connections would only come back to the same member;
- * * the test **answers** — new requests get through and old connections do not. Recorded and left
- *   alone: seen once (2026-11-13 15:36, about 40 connections receiving nothing while a test through the
+ * * the test **answers** — new requests get through and old connections do not. Recorded, once it
+ *   has lasted through two judgments, and left alone: seen once (2026-11-13 15:36, about 40 connections receiving nothing while a test through the
  *   same member answered in 261 ms), not understood, and closing connections on a guess would break
  *   whatever was merely uploading.
  *
@@ -92,6 +92,8 @@ interface MemberState {
   /** Destinations that connections have sent to since then. */
   senders: Set<string>;
   restUntil: number;
+  /** Judgments in a row, with nothing received in between, in which the core's test answered. */
+  oneWay: number;
 }
 
 export function watchForStalls(input: {
@@ -141,15 +143,30 @@ export function watchForStalls(input: {
 
     const ms = await input.core.delay(member, url, STALL_TEST_TIMEOUT_MS);
     if (ms !== null) {
-      observer.acted(`recorded that ${member} is silent on open connections and answers a new request`);
-      input.record({
-        level: 'warn',
-        kind: 'egress.one-way',
-        summary: `${what}, yet a new request through it answered in ${String(ms)} ms; nothing was moved or closed`,
-        detail: { member, senders, silentSeconds, testMs: ms, groups: holding.map((entry) => entry.name) },
-      });
+      /*
+       * Written to the ring only the second time in a row — that is, when nothing at all has arrived
+       * through the member between two judgments, {@link STALL_REST_MS} apart. Once is what a member
+       * that has just been chosen looks like while it carries little: on the bench board, 2026-12-11
+       * 15:35:47, three destinations sent and nothing arrived for 9 s on a member the core had moved to
+       * a minute earlier, among them a server that never answers and a client retrying one address;
+       * megabytes were arriving through it seconds later. The case this is kept for (2026-11-13, about a
+       * minute of open connections receiving nothing while a test answered) lasts through two.
+       */
+      state.oneWay += 1;
+      if (state.oneWay === 2) {
+        observer.acted(`recorded that ${member} is silent on open connections and answers a new request`);
+        input.record({
+          level: 'warn',
+          kind: 'egress.one-way',
+          summary:
+            `${what}, for the second time in ${String(Math.round(STALL_REST_MS / 1_000))} s with nothing arriving in between, ` +
+            `yet a new request through it answered in ${String(ms)} ms; nothing was moved or closed`,
+          detail: { member, senders, silentSeconds, testMs: ms, groups: holding.map((entry) => entry.name) },
+        });
+      }
       return `${what}; a new request through it answered in ${String(ms)} ms, so nothing was done`;
     }
+    state.oneWay = 0;
 
     // The failed test made the core re-choose; read what it chose rather than assume.
     const after = await input.core.proxies();
@@ -230,12 +247,13 @@ export function watchForStalls(input: {
     for (const [member, count] of carrying) {
       let state = members.get(member);
       if (state === undefined) {
-        state = { receivedAt: at, senders: new Set(), restUntil: 0 };
+        state = { receivedAt: at, senders: new Set(), restUntil: 0, oneWay: 0 };
         members.set(member, state);
       }
       if (received.has(member)) {
         state.receivedAt = at;
         state.senders.clear();
+        state.oneWay = 0;
         continue;
       }
       for (const id of sent.get(member) ?? []) state.senders.add(id);

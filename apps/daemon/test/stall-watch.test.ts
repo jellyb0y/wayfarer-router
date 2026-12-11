@@ -148,12 +148,17 @@ test('the test fails and the core stays: nothing is closed, and it is not asked 
   assert.deepEqual(b.tested, ['m1', 'm1']);
 });
 
-test('a member that answers a new request is recorded and left alone', async () => {
-  // 2026-11-13 15:36 on the bench board: ~40 connections received nothing while a test answered in 261 ms.
+test('a member that answers a new request is left alone, and recorded only when the silence lasts through two judgments', async () => {
+  // 2026-11-13 15:36 on the bench board: ~40 connections received nothing for about a minute while a test
+  // answered in 261 ms. And 2026-12-11 15:35:47: 9 s of the same on a member just chosen, and nothing wrong.
   const b = bench({ testAnswers: 261 });
   const ids = b.open('m1', 6);
   await b.tick({ send: ids, receive: ids });
   for (let i = 0; i < SILENT_TICKS; i += 1) await b.tick({ send: ids });
+  assert.deepEqual(b.tested, ['m1']);
+  assert.equal(b.events.length, 0, 'once is what a quiet member looks like');
+  for (let i = 0; i < STALL_REST_MS / STALL_CHECK_MS + 2; i += 1) await b.tick({ send: ids });
+  assert.deepEqual(b.tested, ['m1', 'm1']);
   assert.deepEqual(b.closed, []);
   assert.equal(b.state.now, 'm1');
   assert.deepEqual(
@@ -161,6 +166,21 @@ test('a member that answers a new request is recorded and left alone', async () 
     ['egress.one-way'],
   );
   assert.match(b.events[0]!.summary, /answered in 261 ms; nothing was moved or closed/);
+  // And not a third time, a fourth: one record for one silence.
+  for (let i = 0; i < 2 * (STALL_REST_MS / STALL_CHECK_MS) + 4; i += 1) await b.tick({ send: ids });
+  assert.equal(b.events.length, 1);
+});
+
+test('anything arriving between two judgments means there was no one-way silence to record', async () => {
+  const b = bench({ testAnswers: 261 });
+  const ids = b.open('m1', 6);
+  await b.tick({ send: ids, receive: ids });
+  for (let round = 0; round < 3; round += 1) {
+    for (let i = 0; i < STALL_REST_MS / STALL_CHECK_MS + 2; i += 1) await b.tick({ send: ids });
+    await b.tick({ send: ids, receive: [ids[0]!] });
+  }
+  assert.ok(b.tested.length >= 2);
+  assert.deepEqual(b.events, []);
 });
 
 test('a member no urltest group is on is not tested: choosing among those is not this watch’s', async () => {

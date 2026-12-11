@@ -6568,6 +6568,11 @@ it: a short id is also how a server drops a client. Always taking the feed's is 
 Remembering when an id was last taken in the profile would make the rotation a stored edit, which is
 the noise this removes; in memory, a daemon restart allows one more.
 
+**Verified on the bench board, 2026-12-11.** With the daily bound deployed at 13:37: the refresh at
+14:37:30 was the one allowed to this run of the daemon (`updated claude-1`, transaction
+`7f422cf9153461b7`); the next, at 15:47:30, read "2 node(s) offered …; nothing changed", opened no
+transaction, and `wf-socks@claude-1` was still the process started at 14:37:35.
+
 **Not known.** Whether every id on such a list stays valid at once is an assumption about the panel,
 not a measurement — the one member this was seen on fails for another reason, so it cannot show it.
 

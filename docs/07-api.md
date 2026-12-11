@@ -529,7 +529,7 @@ a `urltest` group of the core is on.
 |---|---|---|
 | `egress.stall-moved` | warn | the test failed, a `urltest` moved, and the connections left behind were closed |
 | `egress.stalled` | warn | the test failed and every `urltest` stayed on the member; nothing was closed |
-| `egress.one-way` | warn | the test answered while the open connections received nothing; recorded, nothing done |
+| `egress.one-way` | warn | the test answered while the open connections received nothing, twice in a row with nothing arriving in between (at least 30 s); recorded, nothing done |
 
 A member is judged at most once in 30 s, and nothing is judged while an apply runs.
 
