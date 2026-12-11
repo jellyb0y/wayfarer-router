@@ -28,6 +28,11 @@
  * received nothing for 27 s and was perfectly well, while members carrying 12 and 97 connections never
  * went two seconds without one of them receiving. Senders are what make silence mean something, and
  * several of them, because one connection uploading a file sends for minutes and receives nothing.
+ * **Only TCP connections count as senders.** A UDP flow that sends and is never answered is ordinary —
+ * a datagram to a peer that is gone, a probe nobody replies to — and says nothing about the member:
+ * within twelve minutes of this watch first running on the bench board (2026-12-11 11:14:18) three UDP
+ * flows through the feed's UDP member did exactly that for 5 s while a request through the same member
+ * answered in 210 ms. Anything received, on either protocol, still ends the silence.
  * The two thresholds are chosen from that quarter of an hour and from the one recorded stall, not from
  * a distribution. [assumption]
  *
@@ -207,7 +212,8 @@ export function watchForStalls(input: {
       // A connection not seen before is measured from nothing: what it carries, it carried since the last look.
       const before = seen.get(connection.id) ?? { download: 0, upload: 0 };
       if (connection.download > before.download) received.add(member);
-      if (upload > before.upload) sent.set(member, [...(sent.get(member) ?? []), connection.id]);
+      // A connection whose protocol the core did not state is counted: silence about it is not evidence it is UDP.
+      if (upload > before.upload && connection.network !== 'udp') sent.set(member, [...(sent.get(member) ?? []), connection.id]);
     }
     seen = next;
 

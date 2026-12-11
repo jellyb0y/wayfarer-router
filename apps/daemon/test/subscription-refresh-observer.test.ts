@@ -75,6 +75,10 @@ function bench(input: {
   blastRadius?: 'hot' | 'service' | 'network' | 'boot';
   applyOk?: boolean;
   clock?: boolean | null;
+  /** What the watchdog last read each member as. */
+  answers?: (memberId: string) => boolean | null;
+  /** Replaces `answer` when present: what the feed says on each successive fetch. */
+  answers_by_fetch?: FetchTextResult[];
 }): Bench {
   const database = openDatabase({ path: ':memory:' });
   const store = createStore(database);
@@ -104,9 +108,11 @@ function bench(input: {
     observers: createObserverRegistry(),
     fetchText: async (url) => {
       fetched.push(url);
-      return input.answer;
+      const series = input.answers_by_fetch;
+      return series === undefined ? input.answer : series[Math.min(fetched.length, series.length) - 1]!;
     },
     clockSynchronized: async () => input.clock ?? true,
+    ...(input.answers === undefined ? {} : { memberAnswers: input.answers }),
     record: (event) => events.push(event),
     checkMs: 3_600_000,
     now: () => NOW,
@@ -115,11 +121,22 @@ function bench(input: {
         plan: { usable: true, findings: [] },
         classified: { blastRadius: input.blastRadius ?? 'service', humanDiff: [] },
       }) as unknown as PlannedDocument,
-    apply: async (_id, document): Promise<ApplyOutcome> => {
+    apply: async (id, document): Promise<ApplyOutcome> => {
       applied.push(document);
-      return input.applyOk === false
-        ? { ok: false, error: { code: 'x', message: 'the core refused it', hint: '', status: 500 } }
-        : { ok: true };
+      if (input.applyOk === false) return { ok: false, error: { code: 'x', message: 'the core refused it', hint: '', status: 500 } };
+      // As on a device: an apply that succeeded is a committed transaction, so the stored profile is again
+      // the applied one and the next refresh is not held back as an unapplied edit.
+      const transaction = profiles.createTransaction({
+        profileId: id,
+        documentBefore: null,
+        documentAfter: profiles.get(id)!.document,
+        kind: 'apply',
+        blastRadius: 'service',
+        plan: {},
+      });
+      profiles.setTransactionState(transaction.id, 'applying');
+      profiles.setTransactionState(transaction.id, 'committed');
+      return { ok: true };
     },
   });
 
@@ -348,6 +365,63 @@ test('a refresh asked for now is refused for a group that does not exist or is t
     assert.deepEqual(await b.refreshNow('nope'), { refused: 'not_found' });
     assert.deepEqual(await b.refreshNow('feed'), { refused: 'group_disabled' });
     assert.deepEqual(b.fetched, []);
+  } finally {
+    b.close();
+  }
+});
+
+/*
+ * A REALITY short id that rotates between fetches (docs/13, H5): the timer's half of the rule. A member
+ * that answers is left alone; one that does not is given each offered id once and then left alone too.
+ */
+const realityLink = (sid: string): string =>
+  `vless://11111111-1111-4111-8111-111111111111@r.example:443?type=tcp&security=reality&pbk=${'A'.repeat(43)}&sid=${sid}&sni=cover.example&fp=chrome#R`;
+const ok = (body: string): FetchTextResult => ({ ok: true, text: body }) as FetchTextResult;
+const sidOf = (document: ProfileDocument): unknown => (document.groups[0]!.members[0]!.config as { realityShortId?: unknown }).realityShortId;
+
+async function seeded(first: string, later: string[], answers: (memberId: string) => boolean | null) {
+  const b = bench({
+    profile: profileWith([]),
+    answer: ok(feed(realityLink(first))),
+    answers_by_fetch: [first, ...later].map((sid) => ok(feed(realityLink(sid)))),
+    answers,
+  });
+  // The constructor's own round is the first fetch; wait for it rather than fetch again.
+  await b.run();
+  return b;
+}
+
+test('a rotating short id on a member that answers changes nothing and applies nothing', async () => {
+  const b = await seeded('aaaaaaaaaaaaaaaa', ['bbbbbb', 'cccccc'], () => true);
+  try {
+    const applies = b.applied.length;
+    assert.equal(sidOf(b.document()), 'aaaaaaaaaaaaaaaa');
+    await b.refreshNow('feed');
+    await b.refreshNow('feed');
+    assert.equal(sidOf(b.document()), 'aaaaaaaaaaaaaaaa');
+    assert.equal(b.applied.length, applies, 'no apply for a short id that only rotates');
+  } finally {
+    b.close();
+  }
+});
+
+test('a member that does not answer is given each offered short id once, and then left alone', async () => {
+  const b = await seeded('aaaaaaaaaaaaaaaa', ['bbbbbb', 'aaaaaaaaaaaaaaaa', 'bbbbbb', 'cccccc', 'bbbbbb'], () => false);
+  try {
+    const applies = b.applied.length;
+    await b.refreshNow('feed'); // bbbbbb: not tried yet — taken
+    assert.equal(sidOf(b.document()), 'bbbbbb');
+    assert.equal(b.applied.length, applies + 1);
+    await b.refreshNow('feed'); // back to the first one: already had its chance
+    await b.refreshNow('feed'); // and bbbbbb is the one in use
+    assert.equal(sidOf(b.document()), 'bbbbbb');
+    assert.equal(b.applied.length, applies + 1, 'a list that rotates is not a change every hour');
+    await b.refreshNow('feed'); // cccccc: new — taken
+    assert.equal(sidOf(b.document()), 'cccccc');
+    assert.equal(b.applied.length, applies + 2);
+    await b.refreshNow('feed');
+    assert.equal(sidOf(b.document()), 'cccccc');
+    assert.equal(b.applied.length, applies + 2);
   } finally {
     b.close();
   }

@@ -147,3 +147,85 @@ test('a member stored with the older identity keeps its id and takes the new ide
   assert.deepEqual(outcome.removed, []);
   assert.deepEqual(outcome.added, []);
 });
+
+/*
+ * A REALITY short id that only rotates (docs/13, H5). Bench board, 2026-12-11: one member's `sid` was 16
+ * characters at 10:14 and 6 at 11:22 with nothing else in the link changed, and every refresh for days
+ * had restarted that member's client for it.
+ */
+const reality = (sid: string, key = 'K'): ParsedNode => ({
+  scheme: 'vless',
+  label: 'R',
+  protocol: 'vless',
+  config: { server: 'r.example', port: 443, id: 'u', network: 'tcp', security: 'reality', serverName: 'cover.example', realityPublicKey: key, realityShortId: sid },
+});
+const realityMember = (sid: string): Group['members'][number] =>
+  ({
+    id: 'r',
+    name: 'R',
+    node: 'vless://r.example:443?security=reality&type=tcp',
+    protocol: 'vless',
+    config: { server: 'r.example', port: 443, id: { $secret: 'u' }, network: 'tcp', security: 'reality', serverName: 'cover.example', realityPublicKey: 'K', realityShortId: sid },
+  }) as never;
+const shortIdOf = (document: ProfileDocument): unknown => (document.groups[0]!.members[0]!.config as { realityShortId?: unknown }).realityShortId;
+
+test('a short id that is the only difference is kept when the caller says so, and that is not an update', () => {
+  const before = documentWith([realityMember('aaaaaaaaaaaaaaaa')]);
+  const asked: unknown[] = [];
+  const result = refreshGroup({
+    document: before,
+    groupId: 'feed',
+    nodes: [reality('bbbbbb')],
+    keepShortId: (member) => {
+      asked.push(member);
+      return true;
+    },
+  });
+  assert.deepEqual(asked, [{ id: 'r', stored: 'aaaaaaaaaaaaaaaa', offered: 'bbbbbb' }]);
+  assert.deepEqual(result.updated, []);
+  assert.equal(shortIdOf(result.document), 'aaaaaaaaaaaaaaaa');
+  assert.match(result.notes.join(' '), /another REALITY short id for r/);
+});
+
+test('the same difference is an update when the caller declines, and when nobody is asked', () => {
+  const before = documentWith([realityMember('aaaaaaaaaaaaaaaa')]);
+  for (const keepShortId of [() => false, undefined]) {
+    const result = refreshGroup({ document: before, groupId: 'feed', nodes: [reality('bbbbbb')], ...(keepShortId === undefined ? {} : { keepShortId }) });
+    assert.deepEqual(result.updated, ['r']);
+    assert.equal(shortIdOf(result.document), 'bbbbbb');
+  }
+});
+
+test('a short id that changed together with anything else is not the caller’s to keep', () => {
+  // A new public key with a new short id is the server replacing its keys, not a list rotating.
+  const before = documentWith([realityMember('aaaaaaaaaaaaaaaa')]);
+  let asked = false;
+  const result = refreshGroup({
+    document: before,
+    groupId: 'feed',
+    nodes: [reality('bbbbbb', 'K2')],
+    keepShortId: () => {
+      asked = true;
+      return true;
+    },
+  });
+  assert.equal(asked, false);
+  assert.deepEqual(result.updated, ['r']);
+  assert.equal(shortIdOf(result.document), 'bbbbbb');
+});
+
+test('an unchanged short id asks nobody', () => {
+  const before = documentWith([realityMember('aaaaaaaaaaaaaaaa')]);
+  let asked = false;
+  const result = refreshGroup({
+    document: before,
+    groupId: 'feed',
+    nodes: [reality('aaaaaaaaaaaaaaaa')],
+    keepShortId: () => {
+      asked = true;
+      return true;
+    },
+  });
+  assert.equal(asked, false);
+  assert.deepEqual(result.updated, []);
+});

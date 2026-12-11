@@ -110,6 +110,34 @@ devices that dial the same servers themselves were refused too: the core logged 
 holds nothing earlier). Both of the feed's servers were unreachable from this uplink at once; the
 profile has no path that does not depend on them.
 
+## 2026-12-11: what the instruments built for this recorded on their first morning
+
+**A member's whole session went silent for about 15 s and was rebuilt (10:55:36-10:55:53).** A separate
+core instance dialling the same two servers asked four public resolvers through each member every few
+seconds, on fresh connections and on one held connection. Through the member on 176.108.254.151: the
+last answers at 10:55:34 (63-113 ms); every fresh query unanswered in the rounds logged 10:55:44 and
+10:55:49 (4 s timeouts); the held connection first timed out and was then closed from the far side; at
+10:55:53 all four fresh queries answered in 3036-3037 ms — the same figure four times, one wait shared
+by all of them — and from 10:55:54 in 69-115 ms. Through the member on 95.174.94.144, in the same
+seconds, every query answered in 67-130 ms. The device's own traffic was on that second member, so no
+client saw it. This is the stall of 2026-11-14 at a quarter of its length, and it ended by the session
+being replaced, not by the server resuming on the old one. Why the session died is not known; a
+per-port counter was started afterwards to see whether the next one begins at a port hop.
+
+**The core's choice of member already follows the watchdog's probes, not only the feed's interval.**
+Read from the core's source (sing-box 1.14.0, `experimental/clashapi/proxies.go`): a delay test of one
+outbound through the control interface stores its result — or deletes it when the test fails — and
+then makes every `urltest` group that holds the outbound re-choose at once. The watchdog tests every
+member four times a round, every 30 s. So a member that fails one of those probes is left by its
+`urltest` at that moment, whatever interval the feed asked for; the "trap" recorded below is the same
+mechanism seen from outside.
+
+**The stall watch's first event was a false one, and the rule was corrected.** At 11:14:18, twelve
+minutes after it first ran, it recorded `egress.one-way` for the feed's UDP member: three UDP flows had
+sent and received nothing for 5 s while a request through the member answered in 210 ms. A UDP flow
+nobody answers is ordinary and says nothing about the member; only TCP connections count as senders
+now. Nothing had been moved or closed — a member that answers a new request is never acted on.
+
 ## Trap: a transient unit named `wf-*` is stopped by the next apply
 
 The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was

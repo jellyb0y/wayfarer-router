@@ -740,6 +740,9 @@ async function main(): Promise<void> {
     record: (event) => store.recordEvent(event),
   });
 
+  /** Whether each member answered in the watchdog's last round that measured it. */
+  const lastAnswered = new Map<string, boolean>();
+
   /*
    * Whether a client can still resolve a name, asked the way a client asks. See `core/name-watch.ts`.
    */
@@ -799,6 +802,7 @@ async function main(): Promise<void> {
       return core?.version === null || core?.version === undefined ? 'sing-box' : `sing-box/${core.version}`;
     },
     clockSynchronized: async () => (await platform.clock.status()).synchronized,
+    memberAnswers: (memberId) => lastAnswered.get(memberId) ?? null,
     record: (event) => store.recordEvent(event),
   });
 
@@ -1048,7 +1052,12 @@ async function main(): Promise<void> {
     // Guards included, one item each, a blocked one a problem, and a look at the start of every round
     // as well as the end — see `observeWatchdog`.
     onRoundStart: () => watchdogObservation.onRoundStart(),
-    onRound: (outcome) => watchdogObservation.onRound(outcome),
+    onRound: (outcome) => {
+      // What each member last read as, for the one decision outside the watchdog that needs it: whether
+      // a short id that only rotates may be left alone (`core/subscription-refresh.ts`).
+      for (const entry of outcome?.health ?? []) lastAnswered.set(entry.tunnelId, entry.answers);
+      watchdogObservation.onRound(outcome);
+    },
   });
   const watchdogObserver = observers.register({
     name: 'tunnel-watchdog',

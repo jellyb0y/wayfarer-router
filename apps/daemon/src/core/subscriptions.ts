@@ -53,6 +53,18 @@ export function refreshGroup(input: {
   nodes: readonly ParsedNode[];
   /** Present for a feed in the core's JSON. Absent, the group has no layout and the watchdog chooses. */
   layout?: FeedLayout;
+  /**
+   * Asked when the **only** thing the feed changed in a member is its REALITY short id: whether to keep
+   * the one stored. Absent, the feed's is taken, as for any other field.
+   *
+   * A panel may hand out a different short id from one list on every fetch. Measured on the bench board,
+   * 2026-12-11: one member's `sid` was 16 characters at 10:14 and 6 at 11:22, nothing else in the link
+   * differing, and since at least 2026-12-01 every refresh — 18 on 2026-12-09 — had been an "update" that
+   * rewrote the member's client configuration and restarted it. Every id on such a list is valid at
+   * once, so a member that works needs none of them; but a short id is also how a server retires a
+   * client, so the decision needs to know whether the member works, which this function does not.
+   */
+  keepShortId?: (member: { id: string; stored: string; offered: string }) => boolean;
 }): RefreshOutcome {
   const { document, groupId, nodes } = input;
   const group = document.groups.find((entry) => entry.id === groupId);
@@ -101,7 +113,20 @@ export function refreshGroup(input: {
       continue;
     }
     kept.add(identity);
-    const next = asMember(member.id, identity, node);
+    let next = asMember(member.id, identity, node);
+    const storedSid = (member.config as { realityShortId?: unknown }).realityShortId;
+    const offeredSid = (next.config as { realityShortId?: unknown }).realityShortId;
+    if (
+      input.keepShortId !== undefined &&
+      typeof storedSid === 'string' &&
+      typeof offeredSid === 'string' &&
+      storedSid !== offeredSid &&
+      sameValue({ ...next.config, realityShortId: storedSid }, member.config) &&
+      input.keepShortId({ id: member.id, stored: storedSid, offered: offeredSid })
+    ) {
+      next = { ...next, config: { ...next.config, realityShortId: storedSid } } as GroupMember;
+      notes.push(`the feed offered another REALITY short id for ${member.id}; the one in use was kept`);
+    }
     if (next.name !== member.name || next.node !== member.node || !sameValue(next.config, member.config)) updated.push(member.id);
     members.push(next);
   }

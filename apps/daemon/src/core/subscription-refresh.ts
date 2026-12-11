@@ -197,6 +197,11 @@ export function refreshSubscriptions(input: {
    */
   coreAgent?: () => Promise<string>;
   clockSynchronized: () => Promise<boolean | null>;
+  /**
+   * Whether a member answered in the watchdog's last round; `null` when it has not been measured. Decides
+   * what a short id that only rotates does — see `keepShortId` in `core/subscriptions.ts`.
+   */
+  memberAnswers?: (memberId: string) => boolean | null;
   record: RecordEvent;
   checkMs?: number;
   now?: () => Date;
@@ -205,6 +210,24 @@ export function refreshSubscriptions(input: {
   apply?: (profileId: string, document: ProfileDocument) => Promise<ApplyOutcome>;
 }): SubscriptionRefresher {
   const { store, profiles } = input;
+  /**
+   * The short ids this process has already given each member a chance with.
+   *
+   * A member that answers keeps its short id whatever the feed offers. One that does not is given each
+   * offered id **once**: the new id may be the repair, and it may be one more of a list that rotates —
+   * the two look the same from here. Without this memory a member that is dead for another reason is
+   * rewritten and restarted on every refresh for ever, which is what the bench board did. In memory
+   * only: a restart of the daemon costs one more try per id, and nothing has to be stored for it.
+   */
+  const triedShortIds = new Map<string, Set<string>>();
+  const keepShortId = (member: { id: string; stored: string; offered: string }): boolean => {
+    if (input.memberAnswers?.(member.id) === true) return true;
+    const tried = triedShortIds.get(member.id) ?? new Set<string>([member.stored]);
+    triedShortIds.set(member.id, tried);
+    if (tried.has(member.offered)) return true;
+    tried.add(member.offered);
+    return false;
+  };
   const checkMs = input.checkMs ?? SUBSCRIPTION_CHECK_MS;
   const now = input.now ?? ((): Date => new Date());
   const plan = input.plan ?? (async (document: ProfileDocument) => await planDocument(input.applyDeps.pipeline, document));
@@ -300,6 +323,7 @@ export function refreshSubscriptions(input: {
       groupId: subscription.id,
       nodes: parsed.nodes,
       ...(parsed.layout === undefined ? {} : { layout: parsed.layout }),
+      keepShortId,
     });
     report.added = outcome.added;
     report.updated = outcome.updated;

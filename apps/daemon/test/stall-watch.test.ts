@@ -20,6 +20,7 @@ interface Conn {
   member: string;
   download: number;
   upload: number;
+  network?: string;
 }
 
 function bench(options: { testAnswers?: number | null; movesTo?: string | null; applying?: boolean } = {}) {
@@ -40,7 +41,13 @@ function bench(options: { testAnswers?: number | null; movesTo?: string | null; 
     core: {
       connections: async () =>
         state.readable
-          ? state.conns.map((conn) => ({ id: conn.id, chains: [conn.member, 'auto', 'group', 'wf-selector'], download: conn.download, upload: conn.upload }))
+          ? state.conns.map((conn) => ({
+              id: conn.id,
+              chains: [conn.member, 'auto', 'group', 'wf-selector'],
+              download: conn.download,
+              upload: conn.upload,
+              ...(conn.network === undefined ? {} : { network: conn.network }),
+            }))
           : null,
       proxies: async () => [
         { name: 'auto', type: 'URLTest', now: state.now, all: ['m1', 'm2'] },
@@ -206,4 +213,26 @@ test('a connection list that cannot be read decides nothing', async () => {
   for (let i = 0; i < SILENT_TICKS + 5; i += 1) await b.tick({ send: ids });
   assert.deepEqual(b.tested, []);
   assert.deepEqual(b.events, []);
+});
+
+test('UDP flows that send and are never answered are not senders', async () => {
+  // Bench board, 2026-12-11 11:14:18: three such flows for 5 s through a member that answered a request in 210 ms.
+  const b = bench({ testAnswers: 210 });
+  const ids = b.open('m1', 6);
+  for (const conn of b.state.conns) conn.network = 'udp';
+  await b.tick({ send: ids, receive: ids });
+  for (let i = 0; i < SILENT_TICKS + 5; i += 1) await b.tick({ send: ids });
+  assert.deepEqual(b.tested, []);
+  assert.deepEqual(b.events, []);
+});
+
+test('TCP connections sending into silence are judged whatever UDP does beside them', async () => {
+  const b = bench({ testAnswers: null, movesTo: 'm2' });
+  const tcp = b.open('m1', 4, 'tcp');
+  const udp = b.open('m1', 4, 'udp');
+  for (const conn of b.state.conns) conn.network = conn.id.startsWith('udp') ? 'udp' : 'tcp';
+  await b.tick({ send: [...tcp, ...udp], receive: tcp });
+  for (let i = 0; i < SILENT_TICKS; i += 1) await b.tick({ send: [...tcp, ...udp] });
+  assert.deepEqual(b.tested, ['m1']);
+  assert.match(b.events[0]!.summary, /^4 connections through m1 sent/);
 });

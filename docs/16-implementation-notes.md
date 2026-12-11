@@ -6538,3 +6538,30 @@ apply after the update rewrites every generated file once, for the header alone.
 * The traffic check's **revert** (a change that breaks traffic which worked before): covered by
   `test/data-plane.test.ts`, not run live, because it takes the internet away for one to two minutes.
 * `POST /api/system/update` itself (the route, not the installer it starts): it needs an `admin` credential.
+
+## A short id that only rotates was an update every hour (2026-12-11)
+
+**Symptom.** The `claude` subscription of the bench board reported `updated claude-1` on every refresh
+— 18 times on 2026-12-09 — and each one was an apply that rewrote that member's client configuration
+and restarted `wf-socks@claude-1`. The event ring and the transaction ring filled with them, and an
+hourly apply was the first suspect when the owner reported an hourly outage. It was not the cause: the
+proxy core had run since 2026-12-07 without a restart.
+
+**What was found.** The member's generated file was copied at 10:54 and compared after the refresh at
+11:22 (2026-12-11): one value differed, the REALITY short id, 16 characters before and 6 after. The
+panel hands out a different short id from its list on each fetch.
+
+**Decision.** When the short id is the **only** thing the feed changed in a member
+(`refreshGroup`, `keepShortId`), a member that answered in the watchdog's last round keeps the one it
+has, and a member that does not is given each offered id once per run of the daemon and then left
+alone (`core/subscription-refresh.ts`). A short id that changes together with anything else — a new
+public key — is taken as before.
+
+**Why the alternatives lost.** Always keeping the stored id would strand a member whose server retired
+it: a short id is also how a server drops a client. Always taking the feed's is what the board did.
+Remembering the tried ids in the profile would make a rotation a stored edit every hour, which is the
+noise this removes; in memory, a daemon restart costs one more try per id.
+
+**Not known.** Whether every id on such a list stays valid at once is an assumption about the panel,
+not a measurement — the one member this was seen on fails for another reason, so it cannot show it.
+

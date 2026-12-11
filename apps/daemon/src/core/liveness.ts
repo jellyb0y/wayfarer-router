@@ -138,6 +138,8 @@ export interface CoreConnection {
   download: number;
   /** Bytes sent through the chain since the connection opened; absent when the core did not report it. */
   upload?: number;
+  /** `tcp` or `udp`, from the connection's metadata; absent when the core did not report it. */
+  network?: string;
 }
 
 /** A request through one outbound, three ways — see `platform/core-api.ts` for how each is read. */
