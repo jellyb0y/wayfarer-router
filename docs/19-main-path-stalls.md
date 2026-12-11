@@ -138,6 +138,58 @@ sent and received nothing for 5 s while a request through the member answered in
 nobody answers is ordinary and says nothing about the member; only TCP connections count as senders
 now. Nothing had been moved or closed — a member that answers a new request is never acted on.
 
+## 2026-12-11: two resolvers asked at once (H2), and what was measured to choose it
+
+**The decision.** `dns.overTunnelAlso` is an optional second resolver for tunnelled names. With it the
+core asks both at the same time, each over a connection of its own, and uses the first answer — the
+core's own `evaluate` / `respond` rules with `race` (sing-box 1.14.0), written after every rule that
+claims a name. On the bench board it is `8.8.8.8` beside `1.1.1.1`, applied at 11:36:02
+(transaction `3b5901f9d98eb9f0`).
+
+**Measured before it was built**, on a separate instance of the same core through one Hysteria 2
+member (11:28), with a port where nothing answers standing in for a silent resolver:
+
+| the two resolvers | time to an answer |
+|---|---|
+| both answer | 77-114 ms |
+| the first is silent | 100-123 ms |
+| the second is silent | 74 ms |
+| both silent, default timeout | 13.1 s — the race gives up at 10 s and `final` answers |
+| both silent, `timeout: 3s` on each | 3.1 s |
+| one resolver, no race, silent | no answer in 25 s |
+
+So each raced query is given 3 s, and `final` is a third attempt.
+
+**Measured after, on the running core** (11:37, one minute of its debug log): 120 answers, 116 from the
+first resolver's rule and 4 from the second's. Both paths are in use.
+
+**The two addresses are two operators through this tunnel, not one.** Asked for
+`o-o.myaddr.l.google.com` (the resolver's own address as the authoritative server sees it) on port 53
+through each member: 1.1.1.1 answered from Cloudflare's network, 8.8.8.8 from Google's, 9.9.9.9 from
+Quad9's; 192.0.2.1 and 203.0.113.7, where no resolver exists, were refused in 3-14 ms. The exit does
+not intercept port 53.
+
+**Why the alternatives lost.**
+
+* *A second address tried after the first fails.* The core's DNS router does not fall to the next rule
+  when an exchange fails (measured 2026-09-24), and a client has given up long before a 10 s timeout.
+* *Another transport for the one resolver.* On the side instance, 415 rounds (11:17-11:37) through each
+  of two members: `tcp`, `udp` and `https` to 1.1.1.1 all had medians of 63-75 ms and none took a
+  second, so in ordinary running nothing separates them, and none was seen in an episode yet. Changing
+  the transport on that evidence would be a guess; the race does not depend on which of them is at
+  fault.
+* *8.8.8.8 alone.* Over `tcp` in this core it is the worst single choice measured: 28 of 830 queries
+  took 1.1-3.3 s (p99 2.45 s), nearly always for both members in the same second. It closes a TCP connection
+  about 2 s after answering (measured the same morning), and the core's reused connection keeps
+  running into that. Inside a race this costs nothing while 1.1.1.1 answers.
+
+**What this corrects in the reasoning above.** The core logs `dns: exchange failed … context deadline
+exceeded` at error level when a resolver does not answer in 10 s (seen in the side instance). On
+2026-12-10 its journal, which shows errors, held **no** such line in either episode. So in those
+minutes the answers were not absent for 10 s; they were later than the 3-4 s a client waits —
+`github.com` at 2763 ms in the first episode is one of them. "Silent" in the sections above means
+silent to a client. That fits one shared connection being slow rather than dead, and does not prove it.
+
 ## Trap: a transient unit named `wf-*` is stopped by the next apply
 
 The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was

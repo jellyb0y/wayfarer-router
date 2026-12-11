@@ -171,6 +171,8 @@ the export format, so there is no second serialisation that can drift.
   },
 
   "dns": { "direct": "auto", "overTunnel": "1.1.1.1", "strategy": "ipv4_only" },
+  // "overTunnelAlso": "8.8.8.8" — optional: a second resolver for tunnelled names, asked at the
+  // same time as the first, the first answer used. Absent, there is one. See docs/19.
 
   // killSwitch defaults to false. It is a switch in the interface and the API,
   // not a policy baked into the product: a device with no tunnel configured yet

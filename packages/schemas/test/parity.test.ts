@@ -608,8 +608,12 @@ test('an exempting mark removes a position from the required set and an unmarked
      *
      * 137 → 138 on 2026-11-19: `/groups/-/via`, what a group's members connect through. Only the owner
      * knows that a feed's servers are unreachable from where the device is.
+     *
+     * 138 → 139 on 2026-12-11: `/dns/overTunnelAlso`, a second resolver for tunnelled names, asked at the
+     * same time as the first. Which operator's address it is is the owner's choice, as the first one's is;
+     * it has a control beside the first.
      */
-    { person: 138, generated: 9, device: 4, subscription: 39, catalogue: 1 },
+    { person: 139, generated: 9, device: 4, subscription: 39, catalogue: 1 },
     'the source distribution changed. That is not necessarily wrong, but it is never incidental: ' +
       'every entry here is a decision about whether a person must be given a control. Re-derive it ' +
       'and say in the diff which field moved and why.',

@@ -80,6 +80,10 @@
       "screen": "network"
     },
     {
+      "pointer": "/dns/overTunnelAlso",
+      "screen": "network"
+    },
+    {
       "pointer": "/dns/strategy",
       "screen": "network"
     },

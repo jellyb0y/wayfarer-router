@@ -24,6 +24,8 @@ export const CORE_TAGS = {
   selector: 'wf-selector',
   dnsDirect: 'dns-direct',
   dnsTunnel: 'dns-tunnel',
+  /** The second resolver for tunnelled names, when the profile gives one (`dns.overTunnelAlso`). */
+  dnsTunnelAlso: 'dns-tunnel-also',
   inbound: 'wf-lan',
 } as const;
 

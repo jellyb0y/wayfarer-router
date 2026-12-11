@@ -363,6 +363,10 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
     ).values(),
   ];
 
+  // The same address twice is one resolver: two connections to it would fail together.
+  const secondTunnelResolver =
+    profile.dns.overTunnelAlso === undefined || profile.dns.overTunnelAlso === profile.dns.overTunnel ? null : profile.dns.overTunnelAlso;
+
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: true },
 
@@ -375,6 +379,9 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
         // so every new site stalled for 10 s. Over TCP: 0 of 15, one connection reused for all queries.
         // UDP through a SOCKS exit answered nothing at all (0 of 25); TCP through it works. See docs/04.
         { type: 'tcp', tag: CORE_TAGS.dnsTunnel, server: profile.dns.overTunnel, detour: CORE_TAGS.selector },
+        ...(secondTunnelResolver === null
+          ? []
+          : [{ type: 'tcp', tag: CORE_TAGS.dnsTunnelAlso, server: secondTunnelResolver, detour: CORE_TAGS.selector }]),
         ...directDnsServer(profile),
         ...[...input.tunnelDns.entries()].map(([id, spec]) => ({
           type: 'udp',
@@ -400,6 +407,29 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
         // goes through the tunnel while the connection does not, which leaks the lookup and can
         // return an address chosen for the wrong exit.
         ...directDnsRules(profile),
+        /*
+         * Last: with a second resolver, every name no rule above claimed is asked of both at once, and
+         * the first answer is the answer (`race`). Each resolver has a connection of its own, so one
+         * that goes quiet costs nothing while the other answers.
+         *
+         * Measured on the bench board against sing-box 1.14.0, 2026-12-11, through one Hysteria 2
+         * member, with a port where nothing answers standing in for a silent resolver: both answering,
+         * 77-114 ms; the first silent, 100-123 ms; the second silent, 74 ms; one resolver alone and
+         * silent, no answer in 25 s. With both silent the query falls to `final` when the two give up,
+         * so their wait is bounded here — 3.1 s measured with `timeout: 3s` against 13.1 s without —
+         * and `final` is then a third attempt rather than the end.
+         *
+         * A resolver that **refuses** is not waited for: its failure arrives at once and the other's
+         * answer is used.
+         */
+        ...(secondTunnelResolver === null
+          ? []
+          : [
+              { action: 'evaluate', server: CORE_TAGS.dnsTunnel, tag: RACE_TAGS.first, timeout: RACE_TIMEOUT },
+              { action: 'evaluate', server: CORE_TAGS.dnsTunnelAlso, tag: RACE_TAGS.second, timeout: RACE_TIMEOUT },
+              { match_response: RACE_TAGS.first, action: 'respond', race: true },
+              { match_response: RACE_TAGS.second, action: 'respond', race: true },
+            ]),
       ],
       // Everything unmatched resolves through the tunnel, matching `route.final`, which is the
       // selector. A `final` of direct would leak every name a client looks up.
@@ -660,6 +690,11 @@ function directDnsServer(profile: ProfileDocument): Record<string, unknown>[] {
 function layoutTag(ref: string): string {
   return ref === 'direct' ? CORE_TAGS.direct : ref;
 }
+
+/** The two answers of the tunnel resolvers' race; the names appear only in the generated DNS rules. */
+const RACE_TAGS = { first: 'wf-dns-first', second: 'wf-dns-second' } as const;
+/** How long each raced resolver is waited for before `final` is tried. See the DNS rules. */
+const RACE_TIMEOUT = '3s';
 
 /**
  * The feed's selectors and `urltest` groups, as the core would run them from the feed's own file.

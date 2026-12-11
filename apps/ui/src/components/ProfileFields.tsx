@@ -500,6 +500,17 @@ export function DnsEditor({ document }: { document: Record<string, unknown> }): 
     <>
       <TextField pointer="/dns/direct" label="For direct traffic" value={dns['direct']} />
       <TextField pointer="/dns/overTunnel" label="Through a tunnel" value={dns['overTunnel']} />
+      {/*
+        * Optional, and said so in the label: an empty field is one resolver, as before. The hint names
+        * what the second one is for, because "a second DNS server" reads as a fallback that is tried
+        * after the first fails, and this one is asked at the same time.
+        */}
+      <TextField
+        pointer="/dns/overTunnelAlso"
+        label="Through a tunnel, a second one (optional)"
+        value={dns['overTunnelAlso']}
+        help="Asked at the same time as the first; the first answer is used. Give another operator’s address."
+      />
       <SelectField
         pointer="/dns/strategy"
         label="Address family"

@@ -91,3 +91,67 @@ test('a direct rule over a set stated to hold domains resolves those names direc
   // An address set here would put every query in front of the direct resolver first.
   assert.deepEqual(withSets, [{ rule_set: ['names'], server: CORE_TAGS.dnsDirect }]);
 });
+
+/*
+ * A second resolver for tunnelled names (docs/13, H2). Bench board, 2026-12-10: every foreign name went
+ * unanswered for about a minute, twice, while the tunnel carried traffic — one resolver, one connection.
+ */
+type DnsRule = Record<string, unknown>;
+
+function dnsOf(also?: string): { servers: Server[]; rules: DnsRule[]; final: string } {
+  const base = emptyProfile({ name: 'Bench' }) as unknown as ProfileDocument;
+  const profile = {
+    ...base,
+    dns: { ...base.dns, ...(also === undefined ? {} : { overTunnelAlso: also }) },
+    routing: { ...base.routing, rules: [{ kind: 'domainSuffix', suffixes: ['ru'], action: { outbound: 'direct' } }] },
+  } as unknown as ProfileDocument;
+  const config = generateCoreConfig({
+    profile,
+    interfaces: { accessPoint: 'wlan0', uplinks: new Map([['uplink', 'wfwan0']]) },
+    emitted: new Map(),
+    tunnelDns: new Map(),
+    uplinkNetworks: ['192.168.77.0/24'],
+  }) as unknown as { dns: { servers: Server[]; rules: DnsRule[]; final: string } };
+  return config.dns;
+}
+
+test('without a second resolver nothing about the generated DNS changes', () => {
+  const dns = dnsOf();
+  assert.equal(byTag(dns.servers, CORE_TAGS.dnsTunnelAlso), undefined);
+  assert.equal(dns.rules.some((rule) => 'action' in rule || 'match_response' in rule), false);
+  assert.equal(dns.final, CORE_TAGS.dnsTunnel);
+});
+
+test('a second resolver is its own server over TCP through the selector', () => {
+  const also = byTag(dnsOf('8.8.8.8').servers, CORE_TAGS.dnsTunnelAlso);
+  assert.deepEqual(also, { type: 'tcp', tag: CORE_TAGS.dnsTunnelAlso, server: '8.8.8.8', detour: CORE_TAGS.selector });
+});
+
+test('both are asked at once and the first answer wins, after every rule that claims a name', () => {
+  const dns = dnsOf('8.8.8.8');
+  const tail = dns.rules.slice(-4);
+  assert.deepEqual(
+    tail.map((rule) => [rule['action'], rule['server'] ?? rule['match_response'], rule['race'] ?? null]),
+    [
+      ['evaluate', CORE_TAGS.dnsTunnel, null],
+      ['evaluate', CORE_TAGS.dnsTunnelAlso, null],
+      ['respond', tail[0]!['tag'], true],
+      ['respond', tail[1]!['tag'], true],
+    ],
+  );
+  assert.notEqual(tail[0]!['tag'], tail[1]!['tag']);
+  // Bounded, so that with both silent the query still reaches `final` while a client is waiting.
+  assert.equal(tail[0]!['timeout'], '3s');
+  assert.equal(tail[1]!['timeout'], '3s');
+  // The rule that keeps direct names on the direct resolver is above the race, or the race would answer them.
+  const direct = dns.rules.findIndex((rule) => rule['server'] === CORE_TAGS.dnsDirect);
+  assert.ok(direct >= 0 && direct < dns.rules.length - 4);
+  assert.equal(dns.final, CORE_TAGS.dnsTunnel);
+});
+
+test('the same address given twice is one resolver, not a race against itself', () => {
+  const base = emptyProfile({ name: 'Bench' });
+  const dns = dnsOf(base.dns.overTunnel);
+  assert.equal(byTag(dns.servers, CORE_TAGS.dnsTunnelAlso), undefined);
+  assert.equal(dns.rules.some((rule) => 'action' in rule), false);
+});

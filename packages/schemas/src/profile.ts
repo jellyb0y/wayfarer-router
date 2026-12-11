@@ -796,6 +796,16 @@ export const DnsConfig = Source('person', Type.Object(
     /** `auto` means whatever the uplink provides. Otherwise a literal server address. */
     direct: Type.String({ minLength: 1, maxLength: 128, default: 'auto' }),
     overTunnel: Type.String({ minLength: 1, maxLength: 128, default: '1.1.1.1' }),
+    /**
+     * A second resolver for names that leave through the tunnel, asked **at the same time** as
+     * `overTunnel` over a connection of its own; whichever answers first is used.
+     *
+     * Absent, there is one resolver, as before. It exists because one is a single point of failure for
+     * everything a client opens: measured on the bench board, 2026-12-10, every foreign name went
+     * unanswered for about a minute, twice in one evening, while the tunnel carried traffic. Give the
+     * address of a different operator; a second address of the same one fails with the first.
+     */
+    overTunnelAlso: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     strategy: Type.Union(
       [
         Type.Literal('ipv4_only'),
