@@ -22,8 +22,8 @@
  *
  * ## What counts as a stall
  *
- * For {@link STALL_SILENT_MS}, **no** connection through the member received a byte, while at least
- * {@link STALL_MIN_SENDERS} different connections through it sent something. Silence alone is not it:
+ * For {@link STALL_SILENT_MS}, **no** connection through the member received a byte, while connections
+ * to at least {@link STALL_MIN_SENDERS} different destinations through it sent something. Silence alone is not it:
  * on the bench board (2026-12-10 20:09-20:24, per second) a member carrying three idle connections
  * received nothing for 27 s and was perfectly well, while members carrying 12 and 97 connections never
  * went two seconds without one of them receiving. Senders are what make silence mean something, and
@@ -33,6 +33,12 @@
  * within twelve minutes of this watch first running on the bench board (2026-12-11 11:14:18) three UDP
  * flows through the feed's UDP member did exactly that for 5 s while a request through the same member
  * answered in 210 ms. Anything received, on either protocol, still ends the silence.
+ * **And senders are counted by where they send, not by how many they are.** One destination that does
+ * not answer is that destination's fault however many connections go to it: at 13:32:40 the same day
+ * the watch recorded four connections sending into silence through a member a request then crossed in
+ * 217 ms — and the four were this daemon's own health probes of another group's member, whose server
+ * has not answered for weeks, dialled through this group. Several destinations falling silent at once
+ * is what a member does; one is what a server does.
  * The two thresholds are chosen from that quarter of an hour and from the one recorded stall, not from
  * a distribution. [assumption]
  *
@@ -83,7 +89,7 @@ type Event = { level: 'info' | 'warn' | 'error'; kind: string; summary: string; 
 interface MemberState {
   /** When a connection through it last received anything, or when it was first seen. */
   receivedAt: number;
-  /** Connections that have sent since then. */
+  /** Destinations that connections have sent to since then. */
   senders: Set<string>;
   restUntil: number;
 }
@@ -124,7 +130,7 @@ export function watchForStalls(input: {
     const silentSeconds = Math.round((at - state.receivedAt) / 1_000);
     const senders = state.senders.size;
     state.restUntil = at + STALL_REST_MS;
-    const what = `${String(senders)} connections through ${member} sent and none received anything for ${String(silentSeconds)} s`;
+    const what = `connections to ${String(senders)} destinations through ${member} sent and none received anything for ${String(silentSeconds)} s`;
 
     const holding = (await input.core.proxies()).filter(
       (entry) => entry.type === 'URLTest' && entry.now === member && (entry.all ?? []).includes(member),
@@ -213,7 +219,10 @@ export function watchForStalls(input: {
       const before = seen.get(connection.id) ?? { download: 0, upload: 0 };
       if (connection.download > before.download) received.add(member);
       // A connection whose protocol the core did not state is counted: silence about it is not evidence it is UDP.
-      if (upload > before.upload && connection.network !== 'udp') sent.set(member, [...(sent.get(member) ?? []), connection.id]);
+      // A connection whose destination the core did not state counts for itself.
+      if (upload > before.upload && connection.network !== 'udp') {
+        sent.set(member, [...(sent.get(member) ?? []), connection.destination ?? `#${connection.id}`]);
+      }
     }
     seen = next;
 
@@ -236,7 +245,7 @@ export function watchForStalls(input: {
         state.receivedAt = now();
         state.senders.clear();
       } else if (state.senders.size > 0) {
-        said.push(`${member}: ${String(count)} connections, ${String(state.senders.size)} sent and none received for ${String(Math.round((at - state.receivedAt) / 1_000))} s`);
+        said.push(`${member}: ${String(count)} connections, sent to ${String(state.senders.size)} destination(s) and none received for ${String(Math.round((at - state.receivedAt) / 1_000))} s`);
       }
     }
     for (const member of [...members.keys()]) if (!carrying.has(member)) members.delete(member);

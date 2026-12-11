@@ -519,8 +519,8 @@ It asks nothing while an apply runs, and reads `ok` with a sentence saying why o
 local network or whose profile names no probe host.
 
 **A silent member** (`member-stall`, 2026-12-11, `core/stall-watch.ts`) reads the core's connection table
-once a second. A member through which at least three connections sent something and none received
-anything for 5 s is tested by the core — one request, 3 s — and only a member that fails it is acted on:
+once a second. A member through which TCP connections to at least three different destinations sent
+something and none received anything for 5 s is tested by the core — one request, 3 s — and only a member that fails it is acted on:
 the core's own `urltest` re-chooses on a failed test, and the connections left on the silent member are
 then closed so applications reconnect at once. It never chooses a member itself, and acts only on a member
 a `urltest` group of the core is on.

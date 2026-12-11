@@ -138,6 +138,14 @@ sent and received nothing for 5 s while a request through the member answered in
 nobody answers is ordinary and says nothing about the member; only TCP connections count as senders
 now. Nothing had been moved or closed — a member that answers a new request is never acted on.
 
+**And its second was false too, for another reason.** At 13:32:40 it recorded four TCP connections
+sending into silence through a member that a request then crossed in 217 ms. Read from the core's
+connection table seconds later: the connections with nothing received were to 82.22.50.101:51060 —
+this daemon's own health probes of another group's member, whose server has not answered since
+November, dialled through this group — on a member the feed's `urltest` had moved to seconds before,
+which so far carried little else. One destination that does not answer is that destination's fault,
+so senders are now counted by destination: three different ones, not three connections.
+
 ## 2026-12-11: two resolvers asked at once (H2), and what was measured to choose it
 
 **The decision.** `dns.overTunnelAlso` is an optional second resolver for tunnelled names. With it the

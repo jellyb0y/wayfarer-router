@@ -21,6 +21,7 @@ interface Conn {
   download: number;
   upload: number;
   network?: string;
+  destination?: string;
 }
 
 function bench(options: { testAnswers?: number | null; movesTo?: string | null; applying?: boolean } = {}) {
@@ -47,6 +48,7 @@ function bench(options: { testAnswers?: number | null; movesTo?: string | null; 
               download: conn.download,
               upload: conn.upload,
               ...(conn.network === undefined ? {} : { network: conn.network }),
+              ...(conn.destination === undefined ? {} : { destination: conn.destination }),
             }))
           : null,
       proxies: async () => [
@@ -126,7 +128,7 @@ test('several connections sending into silence: the core is asked to test the me
     b.events.map((event) => event.kind),
     ['egress.stall-moved'],
   );
-  assert.match(b.events[0]!.summary, /8 connections through m1 sent and none received anything for \d+ s/);
+  assert.match(b.events[0]!.summary, /connections to 8 destinations through m1 sent and none received anything for \d+ s/);
   assert.match(b.events[0]!.summary, /auto is on m2, 8 connections left behind were closed/);
 });
 
@@ -234,5 +236,29 @@ test('TCP connections sending into silence are judged whatever UDP does beside t
   await b.tick({ send: [...tcp, ...udp], receive: tcp });
   for (let i = 0; i < SILENT_TICKS; i += 1) await b.tick({ send: [...tcp, ...udp] });
   assert.deepEqual(b.tested, ['m1']);
-  assert.match(b.events[0]!.summary, /^4 connections through m1 sent/);
+  assert.match(b.events[0]!.summary, /^connections to 4 destinations through m1 sent/);
+});
+
+test('many connections to one destination that does not answer are that destination’s fault, not the member’s', async () => {
+  // Bench board, 2026-12-11 13:32:40: four health probes of a server that has not answered for weeks,
+  // dialled through this member, which a request then crossed in 217 ms.
+  const b = bench({ testAnswers: 217 });
+  const ids = b.open('m1', 6);
+  for (const conn of b.state.conns) conn.destination = '192.0.2.10:51060';
+  await b.tick({ send: ids, receive: ids });
+  for (let i = 0; i < SILENT_TICKS + 5; i += 1) await b.tick({ send: ids });
+  assert.deepEqual(b.tested, []);
+  assert.deepEqual(b.events, []);
+});
+
+test('connections to several destinations sending into silence are judged', async () => {
+  const b = bench({ testAnswers: null, movesTo: 'm2' });
+  const ids = b.open('m1', 6);
+  b.state.conns.forEach((conn, index) => {
+    conn.destination = `host${String(index % 3)}.example:443`;
+  });
+  await b.tick({ send: ids, receive: ids });
+  for (let i = 0; i < SILENT_TICKS; i += 1) await b.tick({ send: ids });
+  assert.deepEqual(b.tested, ['m1']);
+  assert.match(b.events[0]!.summary, /^connections to 3 destinations through m1 sent/);
 });

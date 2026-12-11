@@ -14,7 +14,7 @@ type Member = Group['members'][number];
 import type { ApplyDeps, ApplyOutcome } from '../src/core/apply.ts';
 import { createObserverRegistry } from '../src/core/observers.ts';
 import type { PlannedDocument } from '../src/core/pipeline.ts';
-import { notDueReason, refreshSubscriptions } from '../src/core/subscription-refresh.ts';
+import { notDueReason, refreshSubscriptions, SHORT_ID_RETRY_MS } from '../src/core/subscription-refresh.ts';
 import type { FetchTextResult } from '../src/platform/http.ts';
 import { openDatabase } from '../src/state/db.ts';
 import { createProfileStore } from '../src/state/profiles.ts';
@@ -79,6 +79,7 @@ function bench(input: {
   answers?: (memberId: string) => boolean | null;
   /** Replaces `answer` when present: what the feed says on each successive fetch. */
   answers_by_fetch?: FetchTextResult[];
+  monotonicMs?: () => number;
 }): Bench {
   const database = openDatabase({ path: ':memory:' });
   const store = createStore(database);
@@ -113,6 +114,7 @@ function bench(input: {
     },
     clockSynchronized: async () => input.clock ?? true,
     ...(input.answers === undefined ? {} : { memberAnswers: input.answers }),
+    ...(input.monotonicMs === undefined ? {} : { monotonicMs: input.monotonicMs }),
     record: (event) => events.push(event),
     checkMs: 3_600_000,
     now: () => NOW,
@@ -405,22 +407,32 @@ test('a rotating short id on a member that answers changes nothing and applies n
   }
 });
 
-test('a member that does not answer is given each offered short id once, and then left alone', async () => {
-  const b = await seeded('aaaaaaaaaaaaaaaa', ['bbbbbb', 'aaaaaaaaaaaaaaaa', 'bbbbbb', 'cccccc', 'bbbbbb'], () => false);
+test('a member that does not answer takes an offered short id once a day, however many the feed rotates through', async () => {
+  // Bench board, 2026-12-11: giving such a member every id it had not tried yet was an apply at 12:25 and
+  // another at 13:35 — the list is longer than anyone can count from here.
+  const clock = { ms: 0 };
+  const b = bench({
+    profile: profileWith([]),
+    answer: ok(feed(realityLink('aaaaaaaaaaaaaaaa'))),
+    answers_by_fetch: ['aaaaaaaaaaaaaaaa', 'bbbbbb', 'cccccc', 'dddddd', 'eeeeee', 'ffffff'].map((sid) => ok(feed(realityLink(sid)))),
+    answers: () => false,
+    monotonicMs: () => clock.ms,
+  });
   try {
+    await b.run();
     const applies = b.applied.length;
-    await b.refreshNow('feed'); // bbbbbb: not tried yet — taken
+    await b.refreshNow('feed'); // the first one offered is taken
     assert.equal(sidOf(b.document()), 'bbbbbb');
     assert.equal(b.applied.length, applies + 1);
-    await b.refreshNow('feed'); // back to the first one: already had its chance
-    await b.refreshNow('feed'); // and bbbbbb is the one in use
+    for (let hour = 1; hour <= 3; hour += 1) {
+      clock.ms += 3_600_000;
+      await b.refreshNow('feed'); // three more ids, an hour apart: none taken
+    }
     assert.equal(sidOf(b.document()), 'bbbbbb');
-    assert.equal(b.applied.length, applies + 1, 'a list that rotates is not a change every hour');
-    await b.refreshNow('feed'); // cccccc: new — taken
-    assert.equal(sidOf(b.document()), 'cccccc');
-    assert.equal(b.applied.length, applies + 2);
-    await b.refreshNow('feed');
-    assert.equal(sidOf(b.document()), 'cccccc');
+    assert.equal(b.applied.length, applies + 1, 'a list that rotates is not an apply every hour');
+    clock.ms += SHORT_ID_RETRY_MS;
+    await b.refreshNow('feed'); // a day later, one more
+    assert.equal(sidOf(b.document()), 'ffffff');
     assert.equal(b.applied.length, applies + 2);
   } finally {
     b.close();

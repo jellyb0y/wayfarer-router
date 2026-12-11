@@ -6553,14 +6553,20 @@ panel hands out a different short id from its list on each fetch.
 
 **Decision.** When the short id is the **only** thing the feed changed in a member
 (`refreshGroup`, `keepShortId`), a member that answered in the watchdog's last round keeps the one it
-has, and a member that does not is given each offered id once per run of the daemon and then left
-alone (`core/subscription-refresh.ts`). A short id that changes together with anything else — a new
-public key — is taken as before.
+has, and a member that does not may take the offered one once a day (`SHORT_ID_RETRY_MS`,
+`core/subscription-refresh.ts`). A short id that changes together with anything else — a new public
+key — is taken as before.
+
+**Corrected the same day.** The first build gave a member that does not answer each id it had not yet
+tried, once, reasoning that a list is finite. On the board the refreshes at 12:25 and 13:35 each
+brought an id not seen before and each was an apply, exactly as before the change: the list is longer
+than two and nothing says how long, so the bound was on the wrong quantity. A bound on ids is not a
+bound on applies; a bound on time is.
 
 **Why the alternatives lost.** Always keeping the stored id would strand a member whose server retired
 it: a short id is also how a server drops a client. Always taking the feed's is what the board did.
-Remembering the tried ids in the profile would make a rotation a stored edit every hour, which is the
-noise this removes; in memory, a daemon restart costs one more try per id.
+Remembering when an id was last taken in the profile would make the rotation a stored edit, which is
+the noise this removes; in memory, a daemon restart allows one more.
 
 **Not known.** Whether every id on such a list stays valid at once is an assumption about the panel,
 not a measurement — the one member this was seen on fails for another reason, so it cannot show it.

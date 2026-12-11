@@ -120,9 +120,12 @@ export function parseConnections(text: string): CoreConnection[] | null {
       chains?: unknown;
       download?: unknown;
       upload?: unknown;
-      metadata?: { network?: unknown } | null;
+      metadata?: { network?: unknown; host?: unknown; destinationIP?: unknown; destinationPort?: unknown } | null;
     };
     const network = metadata?.network;
+    const where = typeof metadata?.host === 'string' && metadata.host !== '' ? metadata.host : metadata?.destinationIP;
+    const destination =
+      typeof where === 'string' && where !== '' ? `${where}:${typeof metadata?.destinationPort === 'string' ? metadata.destinationPort : ''}` : undefined;
     if (typeof id !== 'string' || !Array.isArray(chains) || typeof download !== 'number' || !Number.isFinite(download)) continue;
     connections.push({
       id,
@@ -130,6 +133,7 @@ export function parseConnections(text: string): CoreConnection[] | null {
       download,
       ...(typeof upload === 'number' && Number.isFinite(upload) ? { upload } : {}),
       ...(typeof network === 'string' ? { network } : {}),
+      ...(destination === undefined ? {} : { destination }),
     });
   }
   return connections;

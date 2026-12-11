@@ -51,6 +51,12 @@ export const SUBSCRIPTION_CHECK_MS = 10 * 60_000;
  * `refreshHours`: a feed that was down for a minute should not leave the device a day behind.
  */
 export const SUBSCRIPTION_RETRY_MS = 60 * 60_000;
+/**
+ * How often a member that does not answer may take a short id that is the only thing its feed changed.
+ * A day: such a member is restarted for it once a day at most, and one whose server really retired its
+ * id is repaired within a day. See `shortIdTakenAt`.
+ */
+export const SHORT_ID_RETRY_MS = 24 * 60 * 60_000;
 /** `lastRefresh.detail`'s schema limit. */
 const DETAIL_MAX = 200;
 
@@ -203,6 +209,8 @@ export function refreshSubscriptions(input: {
    */
   memberAnswers?: (memberId: string) => boolean | null;
   record: RecordEvent;
+  /** Monotonic milliseconds, for the short-id bound; injected so a test need not wait a day. */
+  monotonicMs?: () => number;
   checkMs?: number;
   now?: () => Date;
   /** For a test that is about the refresh's decisions rather than the planner; production passes neither. */
@@ -211,21 +219,26 @@ export function refreshSubscriptions(input: {
 }): SubscriptionRefresher {
   const { store, profiles } = input;
   /**
-   * The short ids this process has already given each member a chance with.
+   * When this process last let each member take a short id that only rotated. Monotonic milliseconds.
    *
-   * A member that answers keeps its short id whatever the feed offers. One that does not is given each
-   * offered id **once**: the new id may be the repair, and it may be one more of a list that rotates —
-   * the two look the same from here. Without this memory a member that is dead for another reason is
-   * rewritten and restarted on every refresh for ever, which is what the bench board did. In memory
-   * only: a restart of the daemon costs one more try per id, and nothing has to be stored for it.
+   * A member that answers keeps its short id whatever the feed offers. One that does not may take the
+   * offered one **once in {@link SHORT_ID_RETRY_MS}**: the new id may be the repair, and it may be one
+   * more of a list that rotates — the two look the same from here.
+   *
+   * The first build gave such a member each id it had not yet tried, once. Measured on the bench board
+   * the day it was deployed, 2026-12-11: the refreshes at 12:25 and 13:35 each brought an id not seen
+   * before and each was an apply, exactly as before the change — the list is longer than two and
+   * nothing says how long. A bound on ids is not a bound on applies; a bound on time is.
+   *
+   * In memory only: a restart of the daemon allows one more, and nothing has to be stored for it.
    */
-  const triedShortIds = new Map<string, Set<string>>();
+  const shortIdTakenAt = new Map<string, number>();
+  const monotonic = input.monotonicMs ?? ((): number => performance.now());
   const keepShortId = (member: { id: string; stored: string; offered: string }): boolean => {
     if (input.memberAnswers?.(member.id) === true) return true;
-    const tried = triedShortIds.get(member.id) ?? new Set<string>([member.stored]);
-    triedShortIds.set(member.id, tried);
-    if (tried.has(member.offered)) return true;
-    tried.add(member.offered);
+    const last = shortIdTakenAt.get(member.id);
+    if (last !== undefined && monotonic() - last < SHORT_ID_RETRY_MS) return true;
+    shortIdTakenAt.set(member.id, monotonic());
     return false;
   };
   const checkMs = input.checkMs ?? SUBSCRIPTION_CHECK_MS;

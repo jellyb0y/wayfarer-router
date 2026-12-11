@@ -140,6 +140,8 @@ export interface CoreConnection {
   upload?: number;
   /** `tcp` or `udp`, from the connection's metadata; absent when the core did not report it. */
   network?: string;
+  /** Where it goes — the name when the core knows one, else the address — with the port; absent when unreported. */
+  destination?: string;
 }
 
 /** A request through one outbound, three ways — see `platform/core-api.ts` for how each is read. */
