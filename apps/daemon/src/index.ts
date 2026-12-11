@@ -56,6 +56,9 @@ import { followDevice } from './core/device-follower.ts';
 import { observeAddresses } from './core/address-watch.ts';
 import { createObserverRegistry } from './core/observers.ts';
 import { watchAccessPointRadio } from './core/radio-watch.ts';
+import { probeZone, watchClientNames } from './core/name-watch.ts';
+import { parseCidr } from './core/invariants.ts';
+import { watchForStalls } from './core/stall-watch.ts';
 import { watchPolicyRules } from './core/rules-watch.ts';
 import { refreshSubscriptions } from './core/subscription-refresh.ts';
 import { observeCapturedResolvers } from './core/resolver-watch.ts';
@@ -738,6 +741,50 @@ async function main(): Promise<void> {
   });
 
   /*
+   * Whether a client can still resolve a name, asked the way a client asks. See `core/name-watch.ts`.
+   */
+  const nameWatch = watchClientNames({
+    observers,
+    target: () => {
+      const document = activeDocument();
+      if (document === null) return { resolver: null, zone: null };
+      const lan = document.accessPoint === null ? null : parseCidr(document.network.cidr);
+      return { resolver: lan === null ? null : lan.address, zone: probeZone(document.policy.probes.endpoints) };
+    },
+    ask: async (server, host, timeoutMs) => await platform.dns.ask(server, host, timeoutMs),
+    path: async () => {
+      const proxies = await createCoreApi({ bind: coreApiBind() }).proxies();
+      const chain: string[] = [];
+      let tag: string | null = CORE_TAGS.selector;
+      // Bounded by the number of outbounds: a selector cannot name itself, but a file somebody edited can.
+      while (tag !== null && chain.length <= proxies.length) {
+        chain.push(tag);
+        const next: string | null = proxies.find((entry) => entry.name === tag)?.now ?? null;
+        tag = next;
+      }
+      return chain.length > 1 ? chain.join(' > ') : null;
+    },
+    applying: () => applyInFlight(profiles),
+    record: (event) => store.recordEvent(event),
+  });
+
+  /*
+   * A member that clients send to and that has stopped sending back. See `core/stall-watch.ts`.
+   */
+  const stallWatch = watchForStalls({
+    observers,
+    core: {
+      connections: async () => await createCoreApi({ bind: coreApiBind() }).connections(),
+      proxies: async () => await createCoreApi({ bind: coreApiBind() }).proxies(),
+      delay: async (outbound, url, timeoutMs) => await createCoreApi({ bind: coreApiBind() }).delay(outbound, url, timeoutMs),
+      closeThrough: async (selector, keep) => (await createCoreApi({ bind: coreApiBind() }).closeThrough?.(selector, keep)) ?? null,
+    },
+    testUrl: () => activeDocument()?.policy.probes.endpoints[0] ?? null,
+    applying: () => applyInFlight(profiles),
+    record: (event) => store.recordEvent(event),
+  });
+
+  /*
    * The active profile's groups, refreshed from their subscriptions on their own `refreshHours`. See
    * `core/subscription-refresh.ts` for what an unattended refresh may and may not change.
    */
@@ -1195,6 +1242,8 @@ async function main(): Promise<void> {
     resolverWatch.stop();
     rulesWatch.stop();
     radioWatch.stop();
+    nameWatch.stop();
+    stallWatch.stop();
     subscriptionRefresh.stop();
     stopListeningForEnds();
     await stopTelemetry();

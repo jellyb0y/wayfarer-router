@@ -25,7 +25,7 @@ import {
   restoreAside,
   writeAtomic,
 } from './files.ts';
-import { resolveWith } from './dns.ts';
+import { askResolver, resolveWith } from './dns.ts';
 import { spawnScoped } from './exec.ts';
 import { freeLoopbackPort } from './ports.ts';
 import { createScratch } from './scratch.ts';
@@ -92,7 +92,7 @@ export interface Platform {
   /** Requests that leave the device. See `http.ts` for why its failures never carry the URL. */
   http: { fetchText: typeof fetchText };
   /** One name from one named resolver. See `dns.ts`. */
-  dns: { resolveWith: typeof resolveWith };
+  dns: { resolveWith: typeof resolveWith; ask: typeof askResolver };
   /**
    * Processes that live for one request — a tunnel test's clients — with a private directory and a free
    * loopback port for them. See `exec.ts`, `scratch.ts` and `ports.ts`.
@@ -162,7 +162,7 @@ export function createPlatform(options: PlatformOptions): Platform {
     radio: { counters: radioCounters, rebindUsb },
     journal: createJournalReader(paths.journalctl),
     http: { fetchText },
-    dns: { resolveWith },
+    dns: { resolveWith, ask: askResolver },
     scoped: { spawn: spawnScoped, scratch: createScratch, freePort: freeLoopbackPort },
     install: installTree,
     close(): void {

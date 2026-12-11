@@ -136,6 +136,8 @@ export interface CoreConnection {
   chains: string[];
   /** Bytes received back through the chain since the connection opened. */
   download: number;
+  /** Bytes sent through the chain since the connection opened; absent when the core did not report it. */
+  upload?: number;
 }
 
 /** A request through one outbound, three ways — see `platform/core-api.ts` for how each is read. */

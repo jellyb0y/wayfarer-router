@@ -266,6 +266,7 @@ under load is a limit that kills the service the first time somebody uses it pro
 | `MemoryMax = 768M` | same | 14% / 19% used | left alone |
 | `TasksMax = 512` | `pids.peak` **40** with tunnels running, 22 at rest | 8% used | left alone |
 | `RuntimeMaxUse = 200M` | journal at **34.2 MiB** after a night of work | 17% used | left alone |
+| `wf-core`: `LogRateLimitBurst = 60` per `LogRateLimitIntervalSec = 60` | **306 608** refusal lines in 3 h 36 min with the egress on `block` (2026-12-10 05:45-09:21, about 23 a second), which pushed the start of that outage out of the journal; at most a dozen lines in any ten minutes otherwise (09:30-20:00 the same day) | ordinary running is under 2% of it | added 2026-12-11 |
 
 The two memory figures are worth reading together: **145.1 MiB is the higher one and it is the one under
 load**, taken while two tunnels were configured and the watchdog was probing every ten seconds. The

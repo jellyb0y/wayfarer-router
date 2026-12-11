@@ -304,8 +304,10 @@ export function createWatchdog(deps: WatchdogDeps): {
 } {
   /** Consecutive failing rounds per tunnel. Reset by a healthy round, not decayed. */
   const failStreaks: Record<string, number> = {};
-  /** What each tunnel was last seen as, so a transition can be recorded and a steady state cannot. */
+  /** What each tunnel was last seen as; `undefined` is a tunnel this process has not measured yet. */
   const lastHealthy: Record<string, boolean> = {};
+  /** Tunnels the ring was told are degraded, so a recovery is recorded exactly when a degradation was. */
+  const saidDegraded = new Set<string>();
   /** Consecutive rounds in which nothing answered at all, per tunnel. A chosen member is let go on this alone. */
   const silentStreaks: Record<string, number> = {};
   /** Members this process has seen healthy at least once; only those are protected by stickiness. */
@@ -801,16 +803,34 @@ export function createWatchdog(deps: WatchdogDeps): {
        * News only — and a tunnel that is broken the **first** time it is seen is news. A first sighting
        * of a healthy one is the expected state, and saying so on every start fills the ring with the
        * absence of problems.
+       *
+       * **One round outside a limit is not news either, while the member still answers.** Nothing here
+       * decides on one such round — a choice is left only after `failStreak` of them — so the ring was
+       * recording what the watchdog itself ignored. Measured on the bench board, 2026-12-01 to -10: 1933
+       * `health.degraded` events, 1731 of them jitter alone over a 250 ms limit computed from four
+       * samples, most of them recovered within a minute; they and their recoveries were
+       * 3858 of the ring's 5000 entries, and the one night both servers were unreachable was a handful of
+       * lines among them. So a member that answers is called degraded when its streak reaches the count
+       * that decisions use, and a member that does not answer is called so at once, as before.
        */
       const firstSighting = lastHealthy[outbound] === undefined;
-      const changed = !firstSighting && lastHealthy[outbound] !== entry.healthy;
-      if (changed || (firstSighting && !entry.healthy)) {
+      const worthSaying = !entry.healthy && (!entry.answers || (failStreaks[outbound] ?? 0) >= policy.probes.failStreak);
+      if (worthSaying && !saidDegraded.has(outbound)) {
+        saidDegraded.add(outbound);
+        const rounds = failStreaks[outbound] ?? 1;
         deps.record({
-          level: entry.healthy ? 'info' : 'warn',
-          kind: entry.healthy ? 'health.recovered' : 'health.degraded',
-          summary: entry.healthy
-            ? `${outbound} is answering within its limits again`
-            : `${outbound} failed its health check${firstSighting ? ' on the first round after starting' : ''}: ${entry.failed.join('; ')}`,
+          level: 'warn',
+          kind: 'health.degraded',
+          summary:
+            `${outbound} failed its health check${firstSighting ? ' on the first round after starting' : ''}` +
+            `${rounds > 1 ? ` for ${String(rounds)} rounds in a row` : ''}: ${entry.failed.join('; ')}`,
+          detail: { tunnel: outbound, medianMs: entry.medianMs, jitterMs: entry.jitterMs, lossPercent: entry.lossPercent, rounds },
+        });
+      } else if (entry.healthy && saidDegraded.delete(outbound)) {
+        deps.record({
+          level: 'info',
+          kind: 'health.recovered',
+          summary: `${outbound} is answering within its limits again`,
           detail: { tunnel: outbound, medianMs: entry.medianMs, jitterMs: entry.jitterMs, lossPercent: entry.lossPercent },
         });
       }

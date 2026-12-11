@@ -504,6 +504,41 @@ fired on a hung adapter that still had frames handed to it to send (`docs/18-usb
 It does nothing while an apply runs or a confirmation window is open, climbs at most once in ten minutes, and
 touches only the access point's unit and its radio — never the core, the tunnels or the routing rules.
 
+**Client names** (`client-names`, 2026-12-11, `core/name-watch.ts`) asks the resolver DHCP hands a client
+for `wf-<random>.<host of the first probe endpoint>` every 5 s, and judges only whether an answer came —
+"no such name" is one. It exists because every foreign name stopped resolving for about a minute twice on
+2026-12-10 while the tunnel carried traffic, and nothing on the device recorded it
+(`docs/19-main-path-stalls.md`). It records and repairs nothing:
+
+| kind | level | when |
+|---|---|---|
+| `resolver.silent` | warn | two consecutive queries went unanswered; `detail.path` is what the egress was on |
+| `resolver.answering` | info | an answer came again; `detail.silentSeconds` is counted from the first unanswered query |
+
+It asks nothing while an apply runs, and reads `ok` with a sentence saying why on a device that serves no
+local network or whose profile names no probe host.
+
+**A silent member** (`member-stall`, 2026-12-11, `core/stall-watch.ts`) reads the core's connection table
+once a second. A member through which at least three connections sent something and none received
+anything for 5 s is tested by the core — one request, 3 s — and only a member that fails it is acted on:
+the core's own `urltest` re-chooses on a failed test, and the connections left on the silent member are
+then closed so applications reconnect at once. It never chooses a member itself, and acts only on a member
+a `urltest` group of the core is on.
+
+| kind | level | when |
+|---|---|---|
+| `egress.stall-moved` | warn | the test failed, a `urltest` moved, and the connections left behind were closed |
+| `egress.stalled` | warn | the test failed and every `urltest` stayed on the member; nothing was closed |
+| `egress.one-way` | warn | the test answered while the open connections received nothing; recorded, nothing done |
+
+A member is judged at most once in 30 s, and nothing is judged while an apply runs.
+
+**`health.degraded` and `health.recovered`, since 2026-12-11.** A member that still answers is recorded as
+degraded only when it has failed as many rounds in a row as a decision takes (`policy.probes.failStreak`);
+one that does not answer is recorded at once, as before; and a recovery is recorded only for a degradation
+that was. Before that every round outside a limit was an event: 1933 in ten days on the bench board, 1731
+of them jitter alone.
+
 `GET /api/drift` serves the newest stored report **from any process** — the daemon's, or the one the
 timer's `way revert` wrote — with `checkedAt` (boot id and seconds since boot, the clock every process
 on the device shares) and `ageSeconds` computed from it; `null` age for a report from an earlier boot.

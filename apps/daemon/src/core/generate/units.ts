@@ -115,6 +115,19 @@ export function coreUnit(options: { binaryPath: string; configPath?: string }): 
       'Restart=on-failure',
       'RestartSec=3',
       'LimitNOFILE=65536',
+      /*
+       * The core logs one error for every connection it refuses, and while the egress is on `block` it
+       * refuses every connection every client makes. Measured on the bench board, 2026-12-10: 306 608
+       * such lines between 05:45 and 09:21, about 23 a second, and the journal — bounded, on this image
+       * held in memory — kept nothing older than 05:45 of an outage that began at 02:53. The lines that
+       * said how it began were pushed out by the ones saying it was still going on.
+       *
+       * Sixty lines a minute, with journald stating how many it dropped. In ordinary running the same
+       * core logged at most a dozen lines in any ten minutes (2026-12-10, 09:30-20:00), so nothing ordinary is
+       * near the limit.
+       */
+      'LogRateLimitIntervalSec=60',
+      'LogRateLimitBurst=60',
       // The core needs to create a tunnel device and set routes; it does not need anything else.
       'AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE',
       'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE',

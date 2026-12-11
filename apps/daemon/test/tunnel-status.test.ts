@@ -249,7 +249,10 @@ function pollingPlatform(calls: ShowCall[], properties: Record<string, Record<st
     binaries: {} as Platform['binaries'],
     journal: { currentBootId: async () => 'boot' } as unknown as Platform['journal'],
     http: { fetchText: async () => ({ ok: false as const, reason: 'no network in this test' }) },
-    dns: { resolveWith: async () => ({ ok: false, detail: 'no network in this test' }) },
+    dns: {
+      resolveWith: async () => ({ ok: false, detail: 'no network in this test' }),
+      ask: async () => ({ answered: false, detail: 'no network in this test', ms: 0 }),
+    },
     scoped: {} as Platform['scoped'],
     install: {} as Platform['install'],
     radio: { counters: async () => null, rebindUsb: async () => ({ ok: false as const, reason: 'no radio' }) },

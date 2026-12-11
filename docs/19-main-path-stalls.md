@@ -1,0 +1,147 @@
+# 19. Main path stalls: the open connections stop receiving while the member still answers
+
+Status: under investigation. This records what was measured, not a conclusion.
+
+## Symptom
+
+From 2026-11-11 the owner reported that, every one to two hours, websites and Telegram on the
+access point stop loading for up to a minute, then all come back at once. The bench board's active
+profile sends everything through the subscription group `cryptocat` (a sing-box feed): the selector
+chooses the urltest `cryptocat-20` (Poland, automatic), whose members are two VLESS REALITY and two
+Hysteria2 outbounds.
+
+## What was measured
+
+**The VLESS members do not work.** On 2026-11-11 all four VLESS members of the feed (`cryptocat-7`,
+`-9`, `-13`, `-15`) failed every URL test; a fetch through `cryptocat-7` from a separate sing-box
+1.14.0 instance failed with `reality verification failed` while TCP 443 on the server was open. The
+group refreshes from its feed and reports no change, so the keys in the configuration are the feed's.
+In practice each urltest has only its two Hysteria2 members to choose from.
+
+**The uplink and the board are not the cause.** During the hangs on 2026-11-13 at ~15:17 and ~15:36
+the home gateway, 77.88.8.8, 1.1.1.1 and both Hysteria2 servers answered ICMP with 0 % loss in
+3-5 ms; no service had restarted (`NRestarts=0`, core running since 2026-11-10); the kernel,
+networkd and the core logged nothing relevant.
+
+**The radio was not the cause.** `wayfarer-radio-blackbox` (one sample a second) shows, for the
+15:17 hang, every client still transmitting (stations' inactivity stayed under a few seconds, the
+radio kept receiving 5-50 packets/s) while what the board sent to clients fell from 80-280
+packets/s to 3-30 packets/s between 15:16:20 and 15:17:45, followed at 15:17:50 by a burst of 1877
+packets/s sent and 1116 received — the "comes back all at once" the owner sees.
+
+**The open connections through one member stopped receiving; the member still answered tests.**
+During the 15:36 hang, the core's connection table (`/connections`, ~40 connections through
+`cryptocat-8`) gained 31 KB uploaded and 0.2 KB downloaded between 15:35:59 and 15:36:02, and
+nothing downloaded over ten seconds at 15:36:43-53. In the same seconds the urltest's own check
+through `cryptocat-8` succeeded (261 ms at 15:36:02), so the feed's urltest kept the member, and the
+daemon's health check (every 30 s) reported nothing. A fetch through each Hysteria2 member from a
+separate sing-box instance at 15:17:45-15:18:00 completed in under a second.
+
+The per-outbound sums from `/connections` move when connections open and close, and there is no
+baseline from a normal minute yet, so this is a strong indication, not a proof.
+
+**The server stopped sending; the board kept asking (first recorded stall, 2026-11-14).** The path
+recorder (below) at 13:43:21-13:44:44 MSK: traffic was on 213.171.25.107 (`cryptocat-10`) at
+~977 KB/s in; from 13:43:23 the kernel counted 0.0-0.1 KB/s arriving from that server for 83 s while
+the board kept sending it 0.6-4.2 KB/s (average 1.9 KB/s for the first 43 s). The uplink stayed up
+throughout: the other server, 95.174.94.144, answered, and at 13:43:57 the feed's urltest moved the
+traffic there (1.0-1.3 MB/s in within two seconds). That server, not the board, went silent; the
+outage seen by clients was the ~34 s until the urltest noticed, the 60 s check interval being the
+upper bound. In the same minute the daemon logged `cryptocat-6 failed its health check: nothing
+answered` (13:43:47) and `collect-stg reads dead` (13:44:25), both carried by the same path.
+
+**Correction.** The hourly summary at 13:45 reported "no stalls" for this window. The analysis
+required more than 2 KB/s sent throughout, chosen after two false alarms where an idle server
+exchanged ~0.3 KB/s keepalives both ways; this stall sent 0.6-4.2 KB/s and so slipped under it. The
+signal that separates the two is what arrives, not what is sent: a stall is an incoming rate of
+practically zero (< 0.15 KB/s) while something is still being sent, and keepalives answer. Windows
+analysed under the old rule (2026-11-13 16:36 to 2026-11-14 09:42) were overwritten by the ring and
+cannot be rechecked.
+
+**A separate outage on the radio, not the tunnel.** 2026-11-14 01:49-01:55 MSK: the access point went
+silent (5 clients listed, 0 packets received in 60 s); the radio watch restarted hostapd at 01:50:49,
+that did not help, it rebound the USB radio from `mt7921u` at 01:52:49, and frames moved again at
+01:55:16. The recorder's archive is `/var/lib/wayfarer/blackbox/20261114T014931-silent.tgz`. After
+the rebind the radio is `phy7`, while the generated hostapd file still says `# Radio: phy6`, so the
+daemon has reported `config_diverged` for that file since 02:07:33 — the known false drift after a
+driver reload (docs/18).
+
+## 2026-12-10: a second kind of outage — the foreign resolver stops answering, the tunnel does not
+
+Measured from a client on the access point, one sample every two seconds, 20:16-00:00 MSK (about
+6600 samples): a DNS query for a never-seen foreign name, one for a never-seen `.ru` name, a new TLS
+connection to 1.1.1.1:443 through the tunnel, and a request on one long-lived connection through it.
+
+* **Twice the foreign name got no answer for about a minute while the tunnel carried traffic.**
+  ~20:10:45-20:12:00 (seen by hand: `www.gstatic.com`, `example.com`, `telegram.org` timed out,
+  `github.com` took 2763 ms, `ya.ru` 6 ms) and 21:23:21-21:24:25 (14 consecutive timeouts of 4 s). In
+  the second one, in the same seconds, every new connection to 1.1.1.1:443 completed in 165-230 ms and
+  the long-lived one answered in 73-79 ms; `.ru` names resolved in 10-16 ms. During the first, the
+  kernel counted megabytes arriving from the member in use (3.4 MB in the second 20:11:19).
+* The first episode began about 40 s after a scan that opened 40 extra Hysteria 2 sessions with the
+  feed's credentials, so it may have been caused by the measurement. The second had no such cause.
+* The core, logging at `warn`, wrote nothing in either. The error text is **not known**: the debug tap
+  was not running during the second episode (see the trap below), and no episode occurred in the
+  2.5 hours it ran afterwards.
+* **Nothing else failed in that window**: the long-lived connection was never dropped; of ~6600 new
+  connections to each of two destinations, none to 1.1.1.1 and three to `dns.google` timed out.
+  The stall described above (a member silent on open connections) was not seen on this evening.
+* Single timeouts are not shared between resolvers. Through a separate core instance dialling the
+  same two servers, TCP queries every 3 s to 1.1.1.1, 1.0.0.1, 8.8.8.8 and 9.9.9.9 (21:27-00:00,
+  3065 rounds): at 21:38:24 8.8.8.8 and 9.9.9.9 timed out through one member while both Cloudflare
+  addresses answered in 77 ms; at 23:55:21 1.1.1.1 and 8.8.8.8 timed out through the other while
+  1.0.0.1 answered in 71 ms. No round lost all four.
+
+What that says about the design: every foreign name depends on one resolver address (`dns.overTunnel`,
+1.1.1.1) asked over TCP through the tunnel, and the access point's dnsmasq keeps no cache by design, so
+a minute without that resolver is a minute in which nothing new opens although every open connection
+works. To a person this is indistinguishable from the tunnel being down.
+
+**The port-hopping range holds no dead port.** Each Hysteria 2 member hops over 20 UDP ports every
+30 s (the core's default `hop_interval`). 2026-12-10 20:09:38-20:10:02: a fetch through each of
+18020-18039 on both servers, three rounds, 120 of 120 answered in 0.19-0.42 s.
+
+## 2026-12-10 02:53-09:21: both servers unreachable, nothing left to fall back to
+
+`cryptocat-1`, `-6` and `-11` read "nothing answered" from 02:53; the egress went to `block` at
+02:57:54 and came back at 09:21:40. The uplink was up (`intra` and `oddscp` never read dead). Client
+devices that dial the same servers themselves were refused too: the core logged 33 378 timeouts to
+95.174.94.144:443 and 1085 to 176.108.254.151:443 on `direct` between 05:45 and 09:10 (the journal
+holds nothing earlier). Both of the feed's servers were unreachable from this uplink at once; the
+profile has no path that does not depend on them.
+
+## Trap: a transient unit named `wf-*` is stopped by the next apply
+
+The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was
+reported as drift at 20:14:53 ("is running and the stored profile does not ask for it") and stopped by
+the subscription refresh's apply at 20:24:40, silently from the measurement's point of view. Name
+temporary units anything else (`tmp-…`). Related: `/run` is mounted `noexec`, so a script kept there is
+run through its interpreter.
+
+## Open question
+
+Does the Hysteria2 server stop sending on the existing session, or does the board stop delivering
+what arrives? Only a per-server packet counter in the kernel separates the two.
+
+## The recorder
+
+`deploy/bench/wayfarer-path-recorder start [hours]` runs a transient unit that stops itself (24 h by
+default) and records, every two seconds, into `/run/wayfarer-path-recorder` (memory, a two-file ring
+of 3600 lines each, about two hours): the uplink's counters, the core's totals and per-outbound sums,
+and an nftables counter per tunnel server in each direction. Its table only counts — every chain's
+policy is accept and no rule has a verdict — and is removed when the unit stops. `show [lines]`
+prints the ring; `stop` stops it. When the period runs out, systemd reports the unit as `failed`
+(`RuntimeMaxSec` ends it as a timeout): that is the planned end, not a crash. Measured 2026-11-14
+16:36: unit `failed`, its nftables table gone, the ring still readable under `/run` until reboot.
+
+Measured cost on the bench board, 2026-11-13: 2.96 s of CPU over the first 30 s (about 10 % of one of
+four cores), 12 KB in `/run` after 30 s; nothing is written to the card or the journal.
+
+## Trap: a delay test moves the urltest
+
+The core's `GET /proxies/<name>/delay` writes its result into the same history the feed's urltest
+groups choose from. Observed 2026-11-12: a two-hour probe that called it for the members every two
+seconds was followed by 21 switches of `cryptocat-20` between `cryptocat-8` and `cryptocat-10`, and a
+probe that timed out at 11:52:04 was followed at once by a switch. That the history is shared is
+inferred from this, not read from sing-box's source. Anything that observes the path reads
+`/connections` and `/proxies` only.

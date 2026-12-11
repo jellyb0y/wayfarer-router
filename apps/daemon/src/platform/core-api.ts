@@ -115,9 +115,14 @@ export function parseConnections(text: string): CoreConnection[] | null {
   const connections: CoreConnection[] = [];
   for (const entry of list as unknown[]) {
     if (entry === null || typeof entry !== 'object') continue;
-    const { id, chains, download } = entry as { id?: unknown; chains?: unknown; download?: unknown };
+    const { id, chains, download, upload } = entry as { id?: unknown; chains?: unknown; download?: unknown; upload?: unknown };
     if (typeof id !== 'string' || !Array.isArray(chains) || typeof download !== 'number' || !Number.isFinite(download)) continue;
-    connections.push({ id, chains: chains.filter((tag): tag is string => typeof tag === 'string'), download });
+    connections.push({
+      id,
+      chains: chains.filter((tag): tag is string => typeof tag === 'string'),
+      download,
+      ...(typeof upload === 'number' && Number.isFinite(upload) ? { upload } : {}),
+    });
   }
   return connections;
 }

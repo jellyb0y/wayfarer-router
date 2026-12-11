@@ -457,3 +457,54 @@ test('an unmeasured candidate does not advance or clear a fail streak', async ()
   // `a` was measured and failed; `b` was never measured, so nothing about `b` was decided or recorded.
   assert.ok(!events.some((event) => event.summary.includes('b failed')));
 });
+
+/*
+ * What the ring is told about a member that still answers (docs/13, H5). Measured on the bench board,
+ * 2026-12-01 to -10: 1731 of 1933 `health.degraded` events were one member's jitter over its limit for
+ * a round or two, which no decision uses, and they pushed everything else out of the ring.
+ */
+const STEADY = [40, 41, 42, 43];
+const JITTERY = [40, 900, 60, 880];
+
+test('one round outside a limit, while the member answers, is not written to the ring', async () => {
+  const { watchdog, events } = harness({ delays: { a: [...STEADY, ...JITTERY, ...STEADY] }, now: 'a' });
+  await watchdog.runOnce();
+  await watchdog.runOnce(); // jitter far over the limit, every probe answered
+  await watchdog.runOnce();
+  assert.deepEqual(events, []);
+});
+
+test('a member outside its limits for as many rounds as a decision takes is recorded once, and so is its recovery', async () => {
+  const { watchdog, events } = harness({
+    delays: { a: [...STEADY, ...JITTERY, ...JITTERY, ...JITTERY, ...STEADY, ...STEADY] },
+    now: 'a',
+  });
+  await watchdog.runOnce();
+  await watchdog.runOnce();
+  assert.equal(events.length, 0, 'the first failing round is still only a sample');
+  await watchdog.runOnce(); // the second in a row: `failStreak` is 2 in this harness
+  await watchdog.runOnce();
+  await watchdog.runOnce();
+  await watchdog.runOnce();
+  const kinds = events.map((event) => event.kind).filter((kind) => kind.startsWith('health.degraded') || kind === 'health.recovered');
+  assert.deepEqual(kinds, ['health.degraded', 'health.recovered']);
+  assert.match(events.find((event) => event.kind === 'health.degraded')!.summary, /for 2 rounds in a row: jitter/);
+});
+
+test('a member that stops answering is recorded at once, on the first such round', async () => {
+  const { watchdog, events } = harness({ delays: { a: [...STEADY, null, null, null, null] }, now: 'a' });
+  await watchdog.runOnce();
+  await watchdog.runOnce();
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ['health.degraded'],
+  );
+  assert.match(events[0]!.summary, /nothing answered/);
+});
+
+test('a recovery is not recorded for a degradation the ring was never told about', async () => {
+  const { watchdog, events } = harness({ delays: { a: [...JITTERY, ...STEADY] }, now: 'a' });
+  await watchdog.runOnce(); // first sighting, outside its limits, answering: one round, not said
+  await watchdog.runOnce();
+  assert.deepEqual(events, []);
+});

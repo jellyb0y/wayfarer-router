@@ -1,0 +1,156 @@
+#!/bin/bash
+# A temporary recorder for the main tunnel path: what the uplink, the proxy core and the tunnel
+# servers exchanged, one line every two seconds, so a stall can be placed on one side of the board.
+#
+# Why this exists: on 2026-11-13 the access point's own recorder showed clients still sending while
+# almost nothing came back to them (15:16:20-15:17:45, and again around 15:36), and the proxy core's
+# connection table showed ~40 connections through one Hysteria2 member sending tens of kilobytes and
+# receiving a few hundred bytes. In the same seconds a URL test through that very member answered in
+# 261 ms, so neither the feed's urltest nor the daemon's health check saw anything wrong. What those
+# two records cannot say is whether the server stopped sending or the board stopped delivering. A
+# per-server packet counter in the kernel says exactly that, so this keeps one.
+#
+# What it records, all under /run (tmpfs, memory — nothing reaches the card), in a ring of two files
+# of RING_LINES lines each (two hours at the default interval):
+#   - the uplink's byte and packet counters from /proc/net/dev;
+#   - the core's total bytes, and the bytes of its open connections summed per outbound. These sums
+#     move backwards when connections close, so they show a stall, not a rate;
+#   - for every tunnel server the core dials, UDP and TCP packets and bytes in and out, counted by an
+#     nftables table of its own. The table only counts; every chain's policy is accept and no rule
+#     carries a verdict, so it cannot change what the board forwards.
+#
+# Trap avoided: the core's API is only read through `/connections`. Its `/proxies/<name>/delay`
+# writes into the same history the feed's urltest groups choose from (observed 2026-11-12: a probe
+# that timed out was followed at once by the group switching members), so a recorder that tested
+# delays would cause the switches it is meant to observe.
+#
+# Server addresses and the uplink are read from the running configuration and the routing table,
+# never written here: the feed changes its servers on refresh.
+#
+# Usage:
+#   wayfarer-path-recorder start [hours]   run as a transient unit that stops itself (default 24 h)
+#   wayfarer-path-recorder stop            stop it and remove its nftables table
+#   wayfarer-path-recorder run             the loop itself (what the unit runs)
+#   wayfarer-path-recorder show [lines]    print the newest lines of the ring
+set -u
+
+RING=/run/wayfarer-path-recorder
+RING_LINES=3600
+INTERVAL_S=2
+CORE_CONFIG=/etc/wayfarer/core/config.json
+TABLE=wayfarer_path_recorder
+UNIT=wayfarer-path-recorder
+
+controller() {
+  jq -r '.experimental.clash_api.external_controller // empty' "$CORE_CONFIG"
+}
+
+# Every remote server a tunnel member dials, as IPv4 addresses; loopback is a local client's port,
+# not a server, and counting it would only add noise. Names are resolved once at start; a feed
+# refresh that moves a server is caught by restarting the recorder, which is cheap.
+servers() {
+  jq -r '.outbounds[] | select(.server != null) | .server' "$CORE_CONFIG" | sort -u | while read -r host; do
+    if [[ "$host" =~ ^[0-9.]+$ ]]; then echo "$host"; else getent ahostsv4 "$host" | awk '{print $1; exit}'; fi
+  done | grep -v '^127\.' | sort -u
+}
+
+uplink() {
+  ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+}
+
+remove_table() {
+  nft delete table inet "$TABLE" 2>/dev/null || true
+}
+
+install_table() {
+  local ip n=0 rules=""
+  remove_table
+  for ip in "$@"; do
+    rules+="counter in$n {}
+counter out$n {}
+"
+    n=$((n + 1))
+  done
+  n=0
+  local in_rules="" out_rules=""
+  for ip in "$@"; do
+    in_rules+="ip saddr $ip counter name in$n
+"
+    out_rules+="ip daddr $ip counter name out$n
+"
+    n=$((n + 1))
+  done
+  nft -f - <<EOF
+table inet $TABLE {
+$rules
+  chain input { type filter hook input priority -300; policy accept;
+$in_rules  }
+  chain output { type filter hook output priority -300; policy accept;
+$out_rules  }
+}
+EOF
+}
+
+counters() {
+  nft -j list counters table inet "$TABLE" 2>/dev/null \
+    | jq -r '[.nftables[] | select(.counter) | .counter | "\(.name)=\(.packets)/\(.bytes)"] | join(" ")'
+}
+
+run() {
+  local api dev line lines=0 ips
+  api="$(controller)"
+  dev="$(uplink)"
+  mapfile -t ips < <(servers)
+  if [ -z "$api" ] || [ -z "$dev" ] || [ "${#ips[@]}" -eq 0 ]; then
+    echo "cannot start: api='$api' uplink='$dev' servers=${#ips[@]}" >&2
+    exit 1
+  fi
+  mkdir -p "$RING"
+  install_table "${ips[@]}"
+  trap remove_table EXIT
+  trap 'exit 0' TERM INT
+  {
+    printf '# started %s uplink=%s api=%s\n' "$(date -Is)" "$dev" "$api"
+    local n=0 ip
+    for ip in "${ips[@]}"; do printf '# in%d/out%d = %s\n' "$n" "$n" "$ip"; n=$((n + 1)); done
+  } > "$RING/servers"
+  while :; do
+    line="$(date +%s.%N | cut -c1-14)"
+    line+=" $(awk -v d="$dev:" '$1 == d {printf "up=%s/%s/%s/%s", $2, $3, $10, $11}' /proc/net/dev)"
+    line+=" $(curl -s -m 2 "http://$api/connections" | jq -r '
+      "core=\(.downloadTotal)/\(.uploadTotal) " +
+      ([.connections[] | {c: .chains[0], d: .download, u: .upload}] | group_by(.c)
+        | map("\(.[0].c)=\(length)/\(map(.d) | add)/\(map(.u) | add)") | join(" "))' 2>/dev/null || echo core=unreadable)"
+    line+=" $(counters)"
+    echo "$line" >> "$RING/samples.cur"
+    lines=$((lines + 1))
+    if [ "$lines" -ge "$RING_LINES" ]; then
+      mv -f "$RING/samples.cur" "$RING/samples.prev"
+      lines=0
+    fi
+    sleep "$INTERVAL_S"
+  done
+}
+
+case "${1:-}" in
+  start)
+    hours="${2:-24}"
+    systemd-run --unit="$UNIT" --description="Wayfarer main path recorder (temporary)" \
+      -p RuntimeMaxSec=$((hours * 3600)) -p Nice=10 \
+      -p ExecStopPost="-/usr/sbin/nft delete table inet $TABLE" \
+      "$(readlink -f "$0")" run
+    ;;
+  stop)
+    systemctl stop "$UNIT" 2>/dev/null
+    remove_table
+    ;;
+  run) run ;;
+  show)
+    cat "$RING/servers" 2>/dev/null
+    cat "$RING/samples.prev" "$RING/samples.cur" 2>/dev/null | tail -n "${2:-20}"
+    ;;
+  *)
+    sed -n '/^# Usage:/,/^set -u/p' "$0" | sed '$d'
+    exit 2
+    ;;
+esac
