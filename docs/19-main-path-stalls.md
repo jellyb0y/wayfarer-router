@@ -206,6 +206,50 @@ minutes the answers were not absent for 10 s; they were later than the 3-4 s a c
 `github.com` at 2763 ms in the first episode is one of them. "Silent" in the sections above means
 silent to a client. That fits one shared connection being slow rather than dead, and does not prove it.
 
+## 2026-12-11 afternoon: what a steady load showed, and what it ruled out
+
+All of this is from a separate instance of the same core on the bench board, with one DNS inbound per
+pair of member and transport, so that a slow answer can be laid to a server and a transport. The two
+members used are `cryptocat-10` (through 176.108.254.151) and `cryptocat-8` (through 95.174.94.144).
+
+**One server degraded for about three minutes; the other did not (14:19:42 to about 14:23).** Through
+`cryptocat-10` every path was hit at once and sporadically: 9 of 110 queries over a fresh connection
+failed, and the reused `tcp`, `udp` and `https` paths to 1.1.1.1 lost 4, 3 and 3. Through
+`cryptocat-8` nothing failed in the same minutes. The daemon's own probe recorded `cryptocat-10` at
+75 % loss at 14:20:50. A fault that takes every transport on one server and none on the other is in
+that server's session, not in the resolver and not in one shared connection.
+
+**The exit does not limit fresh connections to port 53.** 15:51, through `cryptocat-8`: 1250 queries,
+each over its own connection, at up to 60 a second. All answered; median 75 ms. The hypothesis that
+late answers come from a limit on new port-53 connections is refuted.
+
+**Under a steady load the late answers are on one server and one transport.** 15:53-16:19, five
+queries a second to each of four inbounds, 8051 queries each:
+
+| member | transport to 1.1.1.1 | answers taking 1 s or more | unanswered |
+|---|---|---|---|
+| `cryptocat-10` | `tcp` | 31, in bursts of up to 6 | 0 |
+| `cryptocat-10` | `https` | 2 | 0 |
+| `cryptocat-8` | `tcp` | 0 | 0 |
+| `cryptocat-8` | `https` | 0 | 0 |
+
+Bursts on `tcp` and almost nothing on `https` over the same session fit queries queued behind one
+another on the core's single pipelined connection when the session hesitates. That reading is an
+assumption: 26 minutes, one afternoon, no episode a client noticed in that window.
+
+**Slow answers are not confined to the tunnel.** Seen in the main core's debug log the same afternoon:
+`api.music.yandex.net` through the local resolver took 6-9 s at 14:13:24, and `wplan.office.lan`
+through the office resolver up to 8.6 s at 14:30:28. Identical queries in flight are answered
+together, so one late answer shows as several. Neither was looked into further.
+
+**What is still not established.** No episode of the 2026-12-10 kind — foreign names unanswered to
+clients while connections work — has happened since the instruments were in place (`client-names`
+from 11:02, the race from 11:36). The three readings (one shared connection slow, port 53 treated
+differently at the exit, a fault inside the core) are therefore not separated by measurement; the
+second has lost its two concrete forms (interception: the exit's address as seen by the resolvers is
+the resolvers' own network; rate limit: above). For the same reason `resolver.silent` and
+`egress.stall-moved` have not yet been written by a real event on the board.
+
 ## Trap: a transient unit named `wf-*` is stopped by the next apply
 
 The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was
