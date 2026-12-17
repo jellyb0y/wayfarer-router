@@ -250,6 +250,49 @@ second has lost its two concrete forms (interception: the exit's address as seen
 the resolvers' own network; rate limit: above). For the same reason `resolver.silent` and
 `egress.stall-moved` have not yet been written by a real event on the board.
 
+## 2026-12-15 to 2026-12-17: the first real events, and one episode taken apart
+
+**Both observers wrote real events.** Read from the bench board's ring on 2026-12-17 16:05 (it reached
+back to 2026-12-15 10:44 MSK): 15 pairs of `resolver.silent` / `resolver.answering`, the silence lasting
+10-30 s each, and 9 `egress.stall-moved` (connections to 3-9 destinations through `cryptocat-8` sent,
+none received for 5-9 s, a request through it failed, the group moved). Several pairs sit within a
+minute of a stall event (2026-12-15 16:04-16:05, 20:53, 21:32 MSK). On 2026-12-17 there were four
+silences between 15:45 and 15:59 (30, 25, 10 and 30 s), the owner reporting the fault at the same
+time, and no stall event.
+
+**The race does not cover this kind of silence, and was not expected to.** In those minutes the core's
+journal held bursts of `dns: exchange failed … context deadline exceeded` (144 lines in 15:46, 150 in
+15:58), none of them for a name answered by the local resolver. Both tunnelled resolvers leave through
+the same member, so when the member's session stops, both stop. On 2026-12-10 the journal had no such
+line; these are answers that never came, not late ones.
+
+**One episode recorded second by second (2026-12-17 16:46:48-16:46:57), selected member
+`cryptocat-8` through 95.174.94.144:**
+
+* The running core: connections through `cryptocat-8` received nothing for three seconds
+  (16:46:48-50) while sending, then received in some seconds and not in others until 16:46:57. The
+  access point's resolver answered a never-seen name in 1047 ms at 16:46:50-52 and not at all in
+  3 s at 16:46:53-56. Connections through `cryptocat-10` (the other server) and direct ones kept
+  receiving throughout.
+* A separate instance of the core, with its own session to the same server: its round of four
+  queries through `cryptocat-8` (`tcp`, `udp`, `https` to 1.1.1.1, `tcp` to 8.8.8.8) that began at
+  16:46:48 did not finish until 16:46:56. Through `cryptocat-10` every query in the same rounds took
+  56-126 ms.
+
+Two independent sessions to one server stalling in the same eight seconds, on every transport, with
+the other server untouched: the fault is at that server or on the way to it. It is not one shared DNS
+connection, not port 53 treated differently at the exit, and not something inside the running core.
+This settles the question for the episodes with failed exchanges. It does not settle the two of
+2026-12-10, where connections kept working and nothing was logged as failed; none of that kind has
+been recorded since.
+
+**Why the stall watch stayed quiet on 2026-12-17.** In the recorded episode the longest unbroken
+silence was 3 s, under its 5 s threshold; the session came back in pieces. Names were unanswered for
+longer than data was, which fits queries queued on one pipelined connection, and is not measured.
+
+Not measured: whether the board's packets reach 95.174.94.144 during such seconds. A ping a second to
+both servers was started at 16:50 to answer that on the next episode.
+
 ## Trap: a transient unit named `wf-*` is stopped by the next apply
 
 The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was
