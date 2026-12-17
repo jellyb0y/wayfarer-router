@@ -68,6 +68,18 @@ test('the main selector holds the egress group and the fallback, and nothing els
   assert.equal(selector.default, 'main');
 });
 
+test('a second resolver gets a selector of its own over the egress group, starting on the main selector', () => {
+  const base = profile();
+  const document = { ...base, dns: { ...base.dns, overTunnelAlso: '8.8.8.8' } };
+  const path = config(document).find((entry) => entry.tag === 'wf-dns-also')!;
+  assert.equal(path.type, 'selector');
+  // The egress group's members only: the other group's exit is kept for what that group is for.
+  assert.deepEqual(path.outbounds, ['wf-selector', 'de', 'pl']);
+  assert.equal(path.default, 'wf-selector');
+  // Without a second resolver there is nothing to keep apart.
+  assert.equal(config(base).some((entry) => entry.tag === 'wf-dns-also'), false);
+});
+
 test('a resource group is reached through a guard that wraps its selector', () => {
   const document = profile();
   const guard = config(document).find((entry) => entry.tag === 'wf-guard-claude')!;

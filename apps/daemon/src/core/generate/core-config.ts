@@ -214,6 +214,35 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
     interrupt_exist_connections: !profile.policy.sticky,
   });
 
+  // The same address twice is one resolver: two connections to it would fail together.
+  const secondTunnelResolver =
+    profile.dns.overTunnelAlso === undefined || profile.dns.overTunnelAlso === profile.dns.overTunnel ? null : profile.dns.overTunnelAlso;
+
+  /**
+   * Where the second resolver leaves when the egress is a group.
+   *
+   * Two resolvers through one member are one path: when the member's server stops, both stop.
+   * Measured on the bench board, 2026-12-17 16:46:48-57: two independent sessions to one server
+   * stalled together for eight seconds on every transport while a member on the group's other server
+   * answered in 56-126 ms, and names went unanswered to clients for 10-30 s four times in the
+   * quarter of an hour before. So the second resolver gets a selector of its own. It starts on the
+   * main selector — exactly what it was before — and the daemon points it at a member on another
+   * server once it knows which members answer; the generator cannot know that, and naming a dead
+   * member here would fail one branch of every query.
+   */
+  const secondResolverPath =
+    secondTunnelResolver !== null && egress !== null && egress.kind === 'group' ? CORE_TAGS.dnsAlsoPath : CORE_TAGS.selector;
+  if (secondResolverPath === CORE_TAGS.dnsAlsoPath && egress !== null && egress.kind === 'group') {
+    outbounds.push({
+      type: 'selector',
+      tag: CORE_TAGS.dnsAlsoPath,
+      outbounds: [CORE_TAGS.selector, ...egress.group.members.map((member) => member.id).filter((id) => input.emitted.has(id))],
+      default: CORE_TAGS.selector,
+      // The resolver's one connection is the thing being moved; left open it would stay where it was.
+      interrupt_exist_connections: true,
+    });
+  }
+
   outbounds.push({ type: 'direct', tag: CORE_TAGS.direct });
   outbounds.push({ type: 'block', tag: CORE_TAGS.block });
 
@@ -363,10 +392,6 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
     ).values(),
   ];
 
-  // The same address twice is one resolver: two connections to it would fail together.
-  const secondTunnelResolver =
-    profile.dns.overTunnelAlso === undefined || profile.dns.overTunnelAlso === profile.dns.overTunnel ? null : profile.dns.overTunnelAlso;
-
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: true },
 
@@ -381,7 +406,7 @@ export function generateCoreConfigWithProvenance(input: CoreConfigInput): CoreCo
         { type: 'tcp', tag: CORE_TAGS.dnsTunnel, server: profile.dns.overTunnel, detour: CORE_TAGS.selector },
         ...(secondTunnelResolver === null
           ? []
-          : [{ type: 'tcp', tag: CORE_TAGS.dnsTunnelAlso, server: secondTunnelResolver, detour: CORE_TAGS.selector }]),
+          : [{ type: 'tcp', tag: CORE_TAGS.dnsTunnelAlso, server: secondTunnelResolver, detour: secondResolverPath }]),
         ...directDnsServer(profile),
         ...[...input.tunnelDns.entries()].map(([id, spec]) => ({
           type: 'udp',

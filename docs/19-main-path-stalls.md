@@ -293,6 +293,33 @@ longer than data was, which fits queries queued on one pipelined connection, and
 Not measured: whether the board's packets reach 95.174.94.144 during such seconds. A ping a second to
 both servers was started at 16:50 to answer that on the next episode.
 
+## 2026-12-17: what was changed after that episode
+
+**The second resolver leaves through the other server.** The generated core configuration gives the
+second resolver a selector of its own (`wf-dns-also`: the main selector, then the egress group's
+members), and the daemon keeps it on a member beside the egress's that names another server address
+and answered the last health round (`core/dns-spread.ts`). Measured on the bench board at 18:18, 8 s
+after the core came back from the apply: egress on `cryptocat-8` (95.174.94.144), second resolver moved
+to `cryptocat-10` (176.108.254.151), event `resolver.path-moved`. Not yet measured: an episode with
+this in place.
+
+Why the daemon chooses and not the generator: the generator cannot know which members answer. Two of
+the four members beside the egress's on this board have failed every test for weeks, and a resolver
+pinned to one of them would fail one branch of every query and fill the core's rate-limited journal.
+Why only members offered beside the egress's: in a feed's layout those are its alternatives for one
+purpose; the group's other members leave in another country, and a resolver there returns addresses
+chosen for that country.
+
+What it does not cover: with every alternative on one server, or none of them answering, both
+resolvers share one path as before.
+
+**The stall watch judges after 2 s of silence, not 5, and its test waits 2 s, not 3.** Counted from
+the per-second record of 16:02-18:01 through the selected member (bytes, not destinations, so an upper
+bound on what the watch would see): silence while sending lasted exactly 1 s 161 times, 2 s 17 times,
+3 s 4 times, 4 s twice, 5 s or more 6 times. At 1 s the watch would test the member about once a
+minute, and a test moves the feed's `urltest`; at 2 s about a tenth as often. What 2 s does to the
+number of moves between the two servers is not measured yet.
+
 ## Trap: a transient unit named `wf-*` is stopped by the next apply
 
 The daemon owns the `wf-` prefix. A measurement started with `systemd-run --unit=wf-port-probe` was

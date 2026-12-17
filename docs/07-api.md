@@ -518,9 +518,19 @@ for `wf-<random>.<host of the first probe endpoint>` every 5 s, and judges only 
 It asks nothing while an apply runs, and reads `ok` with a sentence saying why on a device that serves no
 local network or whose profile names no probe host.
 
+**The second resolver's path** (`resolver-spread`, 2026-12-17, `core/dns-spread.ts`) exists only when the
+profile gives `dns.overTunnelAlso` and the egress is a group. The second resolver then leaves through a
+selector of its own, `wf-dns-also`, and every 5 s this points it at a member that the same selector or
+`urltest` offers beside the member carrying the egress, that names a different server address, and that
+answered the watchdog's last round; with none, back at the main selector. It tests nothing itself.
+
+| kind | level | when |
+|---|---|---|
+| `resolver.path-moved` | info | the second resolver was moved; `detail` has both members and both server addresses |
+
 **A silent member** (`member-stall`, 2026-12-11, `core/stall-watch.ts`) reads the core's connection table
 once a second. A member through which TCP connections to at least three different destinations sent
-something and none received anything for 5 s is tested by the core — one request, 3 s — and only a member that fails it is acted on:
+something and none received anything for 2 s (5 s until 2026-12-17) is tested by the core — one request, 2 s — and only a member that fails it is acted on:
 the core's own `urltest` re-chooses on a failed test, and the connections left on the silent member are
 then closed so applications reconnect at once. It never chooses a member itself, and acts only on a member
 a `urltest` group of the core is on.

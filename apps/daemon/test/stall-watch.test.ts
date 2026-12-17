@@ -176,7 +176,8 @@ test('anything arriving between two judgments means there was no one-way silence
   const ids = b.open('m1', 6);
   await b.tick({ send: ids, receive: ids });
   for (let round = 0; round < 3; round += 1) {
-    for (let i = 0; i < STALL_REST_MS / STALL_CHECK_MS + 2; i += 1) await b.tick({ send: ids });
+    // Short of the rest, so that each round holds one judgment and the arrival falls before the next.
+    for (let i = 0; i < STALL_REST_MS / STALL_CHECK_MS - 2; i += 1) await b.tick({ send: ids });
     await b.tick({ send: ids, receive: [ids[0]!] });
   }
   assert.ok(b.tested.length >= 2);

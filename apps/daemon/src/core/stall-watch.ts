@@ -69,10 +69,20 @@ import type { ProxyEntry } from '../platform/core-api.ts';
 import type { CoreConnection } from './liveness.ts';
 
 export const STALL_CHECK_MS = 1_000;
-export const STALL_SILENT_MS = 5_000;
+/**
+ * Was 5 s until 2026-12-17. On the bench board that day a server stopped for eight seconds in pieces,
+ * the longest unbroken silence 3 s, and four silences of 10-30 s before it brought no event at all.
+ * Counted over the same two hours through the selected member: silence while sending lasted 1 s 161
+ * times, 2 s 17 times, 3 s or more 12 times — so 1 s would test the member about once a minute for
+ * nothing (and a test moves the feed's `urltest`), and 2 s costs a tenth of that.
+ */
+export const STALL_SILENT_MS = 2_000;
 export const STALL_MIN_SENDERS = 3;
-/** Under the silence it confirms: a member that answers within this is not the member that went silent. */
-export const STALL_TEST_TIMEOUT_MS = 3_000;
+/**
+ * No longer than the silence it confirms: a member that answers within this is not the member that
+ * went silent, and waiting longer is time the open connections spend on a dead one.
+ */
+export const STALL_TEST_TIMEOUT_MS = 2_000;
 /**
  * After a member was judged, how long before it is judged again. A member that stays silent with
  * nowhere better to go would otherwise be tested every second.

@@ -58,6 +58,7 @@ import { createObserverRegistry } from './core/observers.ts';
 import { watchAccessPointRadio } from './core/radio-watch.ts';
 import { probeZone, watchClientNames } from './core/name-watch.ts';
 import { parseCidr } from './core/invariants.ts';
+import { spreadResolvers } from './core/dns-spread.ts';
 import { watchForStalls } from './core/stall-watch.ts';
 import { watchPolicyRules } from './core/rules-watch.ts';
 import { refreshSubscriptions } from './core/subscription-refresh.ts';
@@ -788,6 +789,32 @@ async function main(): Promise<void> {
   });
 
   /*
+   * The second tunnelled resolver, kept on another server than the first. See `core/dns-spread.ts`.
+   */
+  const dnsSpread = spreadResolvers({
+    observers,
+    core: {
+      proxies: async () => await createCoreApi({ bind: coreApiBind() }).proxies(),
+      select: async (selector, member) => await createCoreApi({ bind: coreApiBind() }).select(selector, member),
+    },
+    servers: () => {
+      const document = activeDocument();
+      const egress = document === null ? null : egressOf(document);
+      if (egress === null || egress.kind !== 'group') return null;
+      const servers = new Map<string, string>();
+      for (const member of egress.group.members) {
+        // Not every protocol's settings name a server; a member whose settings do not cannot be told apart by it.
+        const server = (member.config as { server?: unknown }).server;
+        if (typeof server === 'string' && server !== '') servers.set(member.id, server);
+      }
+      return servers;
+    },
+    answers: (memberId) => lastAnswered.get(memberId) ?? null,
+    applying: () => applyInFlight(profiles),
+    record: (event) => store.recordEvent(event),
+  });
+
+  /*
    * The active profile's groups, refreshed from their subscriptions on their own `refreshHours`. See
    * `core/subscription-refresh.ts` for what an unattended refresh may and may not change.
    */
@@ -1253,6 +1280,7 @@ async function main(): Promise<void> {
     radioWatch.stop();
     nameWatch.stop();
     stallWatch.stop();
+    dnsSpread.stop();
     subscriptionRefresh.stop();
     stopListeningForEnds();
     await stopTelemetry();

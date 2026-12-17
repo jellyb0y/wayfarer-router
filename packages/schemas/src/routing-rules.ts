@@ -26,6 +26,11 @@ export const CORE_TAGS = {
   dnsTunnel: 'dns-tunnel',
   /** The second resolver for tunnelled names, when the profile gives one (`dns.overTunnelAlso`). */
   dnsTunnelAlso: 'dns-tunnel-also',
+  /**
+   * The selector the second resolver leaves through when the egress is a group: the main selector by
+   * default, and whichever member on another server the daemon points it at (`core/dns-spread.ts`).
+   */
+  dnsAlsoPath: 'wf-dns-also',
   inbound: 'wf-lan',
 } as const;
 
