@@ -20,8 +20,8 @@
  */
 
 import type { ProfileDocument } from '@wayfarer/schemas';
-import { DEVICE_MARK } from '@wayfarer/schemas';
-import { generatedHeader, OWNED_TABLE } from '../desired-state.ts';
+import { DEVICE_MARK, PORTAL_DNS_PORT, PORTAL_MARK } from '@wayfarer/schemas';
+import { generatedHeader, OWNED_TABLE, PORTAL_ADDRESSES_SET, PORTAL_CLIENT_SET } from '../desired-state.ts';
 import { networkCidr } from '../invariants.ts';
 
 /** The mark as nftables wants it written. One definition, three consumers. */
@@ -113,6 +113,41 @@ export function generateFirewall(input: FirewallInput): string {
     lines.push('    type ipv4_addr');
     lines.push('    flags interval');
     lines.push(`    elements = { ${blockedV4.join(', ')} }`);
+    lines.push('  }');
+    lines.push('');
+  }
+
+  const portal = lan !== null && wan.length > 0;
+  if (portal) {
+    /*
+     * `interval` is not for ranges, of which there are none: it selects the kernel's tree instead of its
+     * hash table. Measured 2026-12-23 in a virtual machine on arm64 with Linux 6.12.5: with `flags timeout`
+     * alone the kernel panicked in `nft_rhash_gc` while collecting expired elements, taking the machine
+     * down. The kernel fixed that alignment fault in 6.12.9 (upstream 542ed8145e6f); the tree never had
+     * it, and this project does not choose the kernel it is installed on.
+     */
+    lines.push('  # Signing in to a network that asks for it: the one client doing so, and the addresses of');
+    lines.push('  # the sign-in page. Empty except during a sign-in. Every element is added with a timeout,');
+    lines.push('  # so the kernel closes the way past the tunnel even if the daemon that opened it is gone.');
+    for (const set of [PORTAL_CLIENT_SET, PORTAL_ADDRESSES_SET]) {
+      lines.push(`  set ${set} {`);
+      lines.push('    type ipv4_addr');
+      lines.push('    flags interval, timeout');
+      lines.push('  }');
+    }
+    lines.push('');
+    lines.push('  chain portal_mark {');
+    lines.push('    type filter hook prerouting priority mangle; policy accept;');
+    lines.push(
+      `    iifname "${lan}" ip saddr @${PORTAL_CLIENT_SET} ip daddr @${PORTAL_ADDRESSES_SET} meta mark set 0x${PORTAL_MARK.toString(16)}`,
+    );
+    lines.push('  }');
+    lines.push('');
+    lines.push('  # Its names go to a relay that resolves the sign-in page and refuses the rest: the ordinary');
+    lines.push('  # resolver asks through the tunnel, which cannot be up yet.');
+    lines.push('  chain portal_names {');
+    lines.push('    type nat hook prerouting priority dstnat; policy accept;');
+    lines.push(`    iifname "${lan}" ip saddr @${PORTAL_CLIENT_SET} udp dport 53 redirect to :${PORTAL_DNS_PORT}`);
     lines.push('  }');
     lines.push('');
   }
@@ -217,6 +252,16 @@ export function generateFirewall(input: FirewallInput): string {
       const match = protocol === 'any' ? '' : `meta l4proto ${protocol} `;
       const ports = blockedPorts.length > 0 && protocol !== 'any' ? `th dport { ${blockedPorts.join(', ')} } ` : '';
       lines.push(`    ${match}${ports}ip daddr @blocked_v4 reject`);
+    }
+    lines.push('');
+  }
+
+  if (portal) {
+    lines.push('    # Before the guards below, which would refuse a sign-in page at a public address.');
+    for (const interfaceName of wan) {
+      lines.push(
+        `    iifname "${lan}" oifname "${interfaceName}" ip saddr @${PORTAL_CLIENT_SET} ip daddr @${PORTAL_ADDRESSES_SET} accept`,
+      );
     }
     lines.push('');
   }

@@ -29,7 +29,7 @@ import { lookup as systemLookup, type LookupAddress } from 'node:dns';
 import { isIP, type LookupFunction } from 'node:net';
 import { join } from 'node:path';
 
-const NETWORKD_LINKS = '/run/systemd/netif/links';
+export const NETWORKD_LINKS = '/run/systemd/netif/links';
 const MAX_REDIRECTS = 5;
 
 export type FetchTextResult = { ok: true; text: string } | { ok: false; reason: string };
@@ -113,10 +113,8 @@ export async function uplinkResolvers(directory: string): Promise<string[]> {
   }
   for (const name of names.sort((a, b) => Number(a) - Number(b))) {
     try {
-      const text = await readFile(join(directory, name), 'utf8');
-      const line = text.split('\n').find((entry) => entry.startsWith('DNS='));
-      for (const address of (line ?? '').slice('DNS='.length).split(/\s+/)) {
-        if (isIP(address) !== 0 && !found.includes(address)) found.push(address);
+      for (const address of resolversInLinkState(await readFile(join(directory, name), 'utf8'))) {
+        if (!found.includes(address)) found.push(address);
       }
     } catch {
       // A link that went away between listing and reading has nothing to offer.
@@ -125,7 +123,13 @@ export async function uplinkResolvers(directory: string): Promise<string[]> {
   return found;
 }
 
-function uplinkLookup(servers: string[]): Lookup | undefined {
+/** The `DNS=` line of one networkd link state file. */
+export function resolversInLinkState(text: string): string[] {
+  const line = text.split('\n').find((entry) => entry.startsWith('DNS='));
+  return (line ?? '').slice('DNS='.length).split(/\s+/).filter((address) => isIP(address) !== 0);
+}
+
+export function uplinkLookup(servers: string[]): Lookup | undefined {
   if (servers.length === 0) return undefined;
   const resolver = new Resolver({ timeout: 5_000, tries: 2 });
   resolver.setServers(servers);

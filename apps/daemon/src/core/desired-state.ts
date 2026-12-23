@@ -105,6 +105,10 @@ export const PATHS = {
  */
 export const OWNED_TABLE = { family: 'inet', name: 'wayfarer' } as const;
 
+/** Sets in that table the daemon fills while a client signs in to a network (`core/captive-portal.ts`). */
+export const PORTAL_CLIENT_SET = 'portal_client';
+export const PORTAL_ADDRESSES_SET = 'portal_addresses';
+
 /**
  * What reads a generated file.
  *

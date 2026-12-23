@@ -83,6 +83,13 @@ export const api = {
    * difference is said.
    */
   observers: () => request<ObserversResponse>('/api/observers'),
+  /** Whether the network this device is on wants a sign-in, and what is open for the one doing it. */
+  portal: () => request<PortalResponse>('/api/portal'),
+  /** Opens the way past the tunnel for the device this page is on; there is no way to name another. */
+  portalOpen: () => request<PortalResponse>('/api/portal/open', { method: 'POST' }),
+  portalAllow: (host: string) =>
+    request<PortalResponse>('/api/portal/allow', { method: 'POST', body: JSON.stringify({ host }) }),
+  portalClose: () => request<PortalResponse>('/api/portal/close', { method: 'POST' }),
   /**
    * Restarts the tunnel's own units; the configuration is untouched. A 200 can still carry
    * `restarted: false` — a unit that did not come back running — so the caller reads the flag, not
@@ -304,6 +311,20 @@ export interface ObserverReading {
     /** While a fall-through tunnel's traffic leaves outside it: seconds on the device's monotonic clock, as of this reading. */
     fallingThroughSeconds?: number;
   }[];
+}
+
+export interface PortalResponse {
+  state: 'not-checked' | 'online' | 'sign-in' | 'no-answer' | 'no-uplink';
+  detail: string;
+  uplink: string | null;
+  signInUrl: string | null;
+  checkedSecondsAgo: number | null;
+  window: {
+    client: string;
+    secondsRemaining: number;
+    allowed: string[];
+    refused: { host: string; onPage: boolean; asked: number }[];
+  } | null;
 }
 
 export interface ObserversResponse {

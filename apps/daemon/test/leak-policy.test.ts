@@ -153,7 +153,11 @@ async function forwardChain(options: { killSwitch: boolean; clientsGoThroughCore
 test('with clients meant to go through the core, new forwarded connections to the internet are refused on every uplink, kill-switch off', async () => {
   const forward = await forwardChain({ killSwitch: false, clientsGoThroughCore: true });
   for (const wan of ['end0', 'wfwan0']) {
-    const rule = forward.split('\n').find((line) => line.includes(`oifname "${wan}"`));
+    const rules = forward.split('\n').filter((line) => line.includes(`oifname "${wan}"`));
+    // One exception stands before the guard, and it needs both sets: the client signing in, and the page.
+    const [exception, rule, ...rest] = rules;
+    assert.match(exception ?? '', /ip saddr @portal_client ip daddr @portal_addresses accept$/);
+    assert.deepEqual(rest, []);
     assert.ok(rule, `a guard rule for ${wan}`);
     assert.match(rule, /iifname "wlanap"/);
     assert.match(rule, /ct state new/);

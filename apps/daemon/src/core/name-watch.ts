@@ -45,6 +45,8 @@ export const MISSES_TO_CALL_SILENT = 2;
 
 export interface NameWatch {
   check(): Promise<void>;
+  /** What the last query found; `null` before the first and whenever none can be asked. */
+  answering(): boolean | null;
   stop(): void;
 }
 
@@ -89,10 +91,12 @@ export function watchClientNames(input: {
   let firstMissAt: number | null = null;
   let silentSince: number | null = null;
   let lastDetail = '';
+  let answering: boolean | null = null;
 
   const look = async (): Promise<void> => {
     const { resolver, zone } = input.target();
     if (resolver === null || zone === null) {
+      answering = null;
       misses = 0;
       firstMissAt = null;
       silentSince = null;
@@ -113,6 +117,7 @@ export function watchClientNames(input: {
     const sentAt = now();
     const answer = await input.ask(resolver, name, NAME_WATCH_TIMEOUT_MS);
 
+    answering = answer.answered;
     if (answer.answered) {
       if (silentSince !== null) {
         const lasted = Math.round((sentAt - silentSince) / 1_000);
@@ -171,6 +176,7 @@ export function watchClientNames(input: {
 
   return {
     check,
+    answering: () => answering,
     stop(): void {
       if (timer !== null) clearInterval(timer);
     },

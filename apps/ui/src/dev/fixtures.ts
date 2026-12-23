@@ -17,6 +17,8 @@
  * They are exercised by the checks in `scripts/` at 360 px, where the failures are visible.
  */
 
+import type { PortalResponse } from '../lib/api.ts';
+
 /** 253 characters: the longest name DNS permits, in labels a real subdomain could have. */
 export const LONGEST_DOMAIN = (() => {
   const label = 'a'.repeat(60);
@@ -1282,3 +1284,28 @@ export function extremeRoutingDiagnostics(): Record<string, unknown> {
     watch: { name: 'policy-rules', lastLooked: { what: "the device's own bypass is missing (8000, 8001, 8002); repaired" } },
   };
 }
+
+/** The sign-in card with a window open and names as long as DNS allows. */
+export function extremePortal(): PortalResponse {
+  const long = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.example`;
+  return {
+    state: 'sign-in',
+    detail: `wfwan0: the network answers with its own page at ${long}`,
+    uplink: 'wfwan0',
+    signInUrl: `https://${long}/start?session=${'0123456789abcdef'.repeat(24)}`,
+    checkedSecondsAgo: 2,
+    window: {
+      client: '255.255.255.255',
+      secondsRemaining: 599,
+      allowed: [long],
+      refused: [
+        { host: long, onPage: true, asked: 12 },
+        ...Array.from({ length: 39 }, (_, index) => ({ host: `push-${String(index)}.notifications.example`, onPage: false, asked: 1000 + index })),
+      ],
+    },
+  };
+}
+
+/** The longest refusal the route writes, word for word but for the address. */
+export const EXTREME_PORTAL_FAILURE =
+  'The way past the tunnel is opened for the device that asks, and this request did not come from a device on the access point.';

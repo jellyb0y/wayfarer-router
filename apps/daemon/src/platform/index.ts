@@ -37,6 +37,7 @@ import { createNftController, type NftController } from './nft.ts';
 import { createSupplicantController, type SupplicantController } from './supplicant.ts';
 import { createSystemdController, type SystemdController } from './systemd.ts';
 import { createWifiReader, type WifiReader } from './wifi.ts';
+import { createPortalDevice, type PortalDevice } from './portal.ts';
 import { readSysctl, writeSysctl } from './facts.ts';
 import { counters as radioCounters, rebindUsb } from './radio-device.ts';
 
@@ -93,6 +94,8 @@ export interface Platform {
   http: { fetchText: typeof fetchText };
   /** One name from one named resolver. See `dns.ts`. */
   dns: { resolveWith: typeof resolveWith; ask: typeof askResolver };
+  /** The way past the tunnel for a client signing in to a network. See `portal.ts`. */
+  portal: PortalDevice;
   /**
    * Processes that live for one request — a tunnel test's clients — with a private directory and a free
    * loopback port for them. See `exec.ts`, `scratch.ts` and `ports.ts`.
@@ -133,9 +136,16 @@ export function createPlatform(options: PlatformOptions): Platform {
   });
   const supplicant = createSupplicantController();
 
+  const net = createNetReader(paths.ip, paths.networkctl, paths.ping);
+
   return {
     systemd,
-    net: createNetReader(paths.ip, paths.networkctl, paths.ping),
+    net,
+    portal: createPortalDevice({
+      net,
+      ...(paths.nft ? { nftPath: paths.nft } : {}),
+      ...(paths.ip ? { ipPath: paths.ip } : {}),
+    }),
     wifi: createWifiReader(paths.iw),
     supplicant,
     ap: createApController(paths.hostapdCli),

@@ -823,6 +823,44 @@ export const PowerOffRequest = Type.Object(
 );
 export type PowerOffRequest = Static<typeof PowerOffRequest>;
 
+/** Signing in to a network that asks for it. See `docs/20-captive-portal.md`. */
+export const PortalResponse = Type.Object(
+  {
+    state: Type.Union(
+      [Type.Literal('not-checked'), Type.Literal('online'), Type.Literal('sign-in'), Type.Literal('no-answer'), Type.Literal('no-uplink')],
+      { description: '`sign-in`: the network answers with its own page. `online`: nothing is in the way.' },
+    ),
+    detail: Type.String({ description: 'What the last look saw.' }),
+    uplink: Type.Union([Type.String(), Type.Null()]),
+    /** The network chose this address. A client opens it as a link and never as part of its own page. */
+    signInUrl: Type.Union([Type.String(), Type.Null()]),
+    checkedSecondsAgo: Type.Union([Type.Number(), Type.Null()]),
+    window: Type.Union([
+      Type.Object({
+        client: Type.String({ description: 'The one device let past the tunnel.' }),
+        secondsRemaining: Type.Number(),
+        allowed: Type.Array(Type.String()),
+        refused: Type.Array(
+          Type.Object({
+            host: Type.String(),
+            onPage: Type.Boolean({ description: 'The sign-in page itself mentions it.' }),
+            asked: Type.Number({ description: 'How many times the device asked for it.' }),
+          }),
+        ),
+      }),
+      Type.Null(),
+    ]),
+  },
+  { $id: 'PortalResponse' },
+);
+export type PortalResponse = Static<typeof PortalResponse>;
+
+export const PortalAllowRequest = Type.Object(
+  { host: Type.String({ minLength: 1, maxLength: 253, description: 'One of `window.refused`.' }) },
+  { $id: 'PortalAllowRequest', additionalProperties: false },
+);
+export type PortalAllowRequest = Static<typeof PortalAllowRequest>;
+
 export const PowerOffResponse = Type.Object(
   {
     accepted: Type.Boolean(),

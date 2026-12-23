@@ -211,6 +211,21 @@ export const DEVICE_MARK_RULE_PRIORITY = 8000;
 export const CORE_ROUTE_TABLE = 2022;
 export const CORE_RULE_PRIORITY = 9000;
 
+/**
+ * The way past the tunnel for one client signing in to a network (`docs/20-captive-portal.md`).
+ *
+ * Its own mark, not {@link DEVICE_MARK}: that one is set on the device's traffic and consulted by
+ * nothing, and a rule that began to consult it would change where all of that traffic goes. Its own
+ * table as well, holding only the uplink's routes: a sign-in page often lives in private space, and in
+ * the main table a tunnel's network could claim the address first. The priority is below the core's
+ * rules for the reason given at {@link DEVICE_MARK_RULE_PRIORITY}.
+ */
+export const PORTAL_MARK = 0x1e8;
+export const PORTAL_ROUTE_TABLE = 8500;
+export const PORTAL_RULE_PRIORITY = 8500;
+/** Where the client's name queries are redirected while it signs in. A choice; nothing else here uses it. */
+export const PORTAL_DNS_PORT = 8053;
+
 export interface RoutingContext {
   /** Uplink interface names, so the protect anchor can match on them. */
   uplinkInterfaces: string[];

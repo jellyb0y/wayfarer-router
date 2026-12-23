@@ -369,6 +369,22 @@ const en = {
    * last clause: there is no power button on this board and nothing turns it back on. The confirming
    * label repeats it, because the second tap is the one that acts.
    */
+  'portal.title': 'Network sign-in',
+  'portal.needed': 'This network lets nothing through until somebody signs in.',
+  'portal.open': 'Sign in',
+  'portal.openConsequence': 'This device alone reaches the sign-in page outside the tunnel, for ten minutes at most.',
+  'portal.opening': 'Opening…',
+  'portal.waiting': 'Waiting for the network to let traffic through.',
+  'portal.page': 'Open sign-in page',
+  'portal.left': 'Closes in',
+  'portal.device': 'Open for',
+  'portal.refused': 'If the page does not work, allow what it needs; anything allowed leaves outside the tunnel.',
+  'portal.onPage': 'Used by page',
+  'portal.asked': 'Asked for',
+  'portal.name': 'Name',
+  'portal.allow': 'Allow',
+  'portal.stop': 'Stop',
+  'portal.done': 'Signed in. The tunnel connects by itself.',
   'power.title': 'Power',
   'power.turnOff': 'Turn off',
   'power.consequence': 'Wi-Fi and every tunnel go too; it will not come back on its own, only when its power is cycled.',

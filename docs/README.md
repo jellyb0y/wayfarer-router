@@ -22,6 +22,7 @@
 | [16-implementation-notes.md](16-implementation-notes.md) | **The catalogue.** Traps found while building, and the failure modes to look for next |
 | [17-publishing.md](17-publishing.md) | What has to be true before this is made public |
 | [18-usb-adapter-return.md](18-usb-adapter-return.md) | Putting the USB adapter back on the access point, and what to measure when it is |
+| [20-captive-portal.md](20-captive-portal.md) | Signing in to a public network from behind the tunnel |
 
 Supporting research is in [research/](research/).
 

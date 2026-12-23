@@ -153,6 +153,10 @@ GET    /api/protocols                 every catalogue protocol and whether this 
 POST   /api/subscriptions/parse       body: { text }; returns catalogue configurations
 
 GET    /api/events                    SSE; a query, or no Accept: text/event-stream, is refused (see Events)
+GET    /api/portal                    whether the network wants a sign-in, and what is open for one (docs/20)
+POST   /api/portal/open               let the calling device reach the sign-in page past the tunnel; no body
+POST   /api/portal/allow              one more name the page needs: {"host"}, from window.refused
+POST   /api/portal/close              close that way now
 GET    /api/observers                 every mechanism that watches the world: last look, last act, running?
 GET    /api/logs                      journal lines from RAM: ?unit=&level=&since=&grep=&limit=
 GET    /api/eventlog                  the persistent ring from the database: ?limit=&kind=&level=&since=

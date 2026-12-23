@@ -30,6 +30,7 @@ function fakePlatform(): Platform {
     supplicant: {} as Platform['supplicant'],
     ap: {} as Platform['ap'],
     nft: {} as Platform['nft'],
+    portal: {} as Platform['portal'],
     files: {} as Platform['files'],
     // Present so the shape is complete, and both members throw: a scope test that reached a kernel
     // tunable would be testing something other than who may ask.

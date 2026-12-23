@@ -585,3 +585,9 @@ button.consequential:disabled { cursor: default; opacity: 0.85; }
 .consequential-title { font-weight: 600; }
 .consequential-text { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .consequential-pair { display: grid; gap: 8px; }
+
+/* A link that acts like the buttons beside it: it leaves the panel, so it stays a link. */
+a.button {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; box-sizing: border-box;
+  background: var(--accent); color: #07101f; border-radius: 8px; font-weight: 600; text-decoration: none;
+}

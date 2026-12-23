@@ -9,6 +9,7 @@ import {
   type SystemResponse,
 } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
+import { PortalCard } from '../components/PortalSignIn.tsx';
 import { Card, LongValue, RowList, Screen, type Row } from '../components/ui/index.tsx';
 
 /**
@@ -51,6 +52,9 @@ export function Status({ live }: { live: StatusResponse | null }): ReactElement 
   return (
     <Screen title={t('nav.status')}>
       <Verdict status={status} faults={faults} />
+
+      {/* Above every problem below it, because it is usually the cause of all of them. */}
+      <PortalCard />
 
       {faults.length > 0 ? (
         <Card title={t('status.problems')}>

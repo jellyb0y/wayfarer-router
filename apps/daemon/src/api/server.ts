@@ -38,6 +38,8 @@ import {
   LoginResponse,
   LogsQuery,
   LogsResponse,
+  PortalAllowRequest,
+  PortalResponse,
   PowerOffRequest,
   PowerOffResponse,
   ProfileInvalidError,
@@ -60,6 +62,7 @@ import { ProfileUnreadableError } from '../state/profiles.ts';
 import { summarise, type DriftReport } from '../core/drift.ts';
 import type { ObserverReport } from '../core/observers.ts';
 import type { RefreshNowResult } from '../core/subscription-refresh.ts';
+import type { CaptivePortal, PortalResult } from '../core/captive-portal.ts';
 import { applyInFlight } from '../core/apply.ts';
 import { testTunnel } from '../core/tunnel-test.ts';
 import { readUpdateState, stageBundle, updatePaths, type UpdateState } from '../core/update.ts';
@@ -174,6 +177,8 @@ export interface ServerContext {
   ) => Promise<{ level: string; revertsAt: string | null; transaction?: string } | { error: { code: string; message: string } }>;
   /** The proxy core's control interface, for the diagnostics routes. Read at call time: the bind can move. */
   coreApi?: () => CoreApi;
+  /** Signing in to the network this device is on. Null or absent, the routes answer 503. */
+  captivePortal?: () => CaptivePortal | null;
 }
 
 /**
@@ -883,6 +888,85 @@ function registerPowerOff(app: FastifyInstance, context: ServerContext): void {
 }
 
 /**
+ * `/api/portal`: signing in to a network that asks for it (`core/captive-portal.ts`).
+ *
+ * The way past the tunnel is opened for **the address the request came from** and there is no field to
+ * name another: letting a device out of the tunnel is something its holder does, not something done to it.
+ * `trustProxy` is off, so that address is the socket's.
+ */
+function registerPortal(app: FastifyInstance, context: ServerContext): void {
+  const typed = app.withTypeProvider<TypeBoxTypeProvider>();
+  const responses = { 200: PortalResponse, 403: ErrorResponse, 409: ErrorResponse, 503: ErrorResponse };
+  const starting = {
+    error: { code: 'portal_unavailable', message: 'The daemon is still starting.', hint: 'ask again in a few seconds' },
+  };
+  const send = (reply: FastifyReply, result: PortalResult): FastifyReply =>
+    result.ok
+      ? reply.status(200).send(result.view)
+      : reply.status(409).send({ error: { code: result.code, message: result.message, hint: result.hint } });
+
+  typed.get(
+    '/api/portal',
+    {
+      preHandler: requireScope('read'),
+      schema: { summary: 'Whether the network this device is on wants a sign-in, and the way opened for one.', response: responses },
+    },
+    async (_request, reply) => {
+      const portal = context.captivePortal?.() ?? null;
+      return portal === null ? reply.status(503).send(starting) : reply.status(200).send(portal.view());
+    },
+  );
+
+  typed.post(
+    '/api/portal/open',
+    {
+      preHandler: requireScope('apply'),
+      schema: {
+        summary: 'Let the calling device reach the sign-in page past the tunnel.',
+        description:
+          'Asks the network again, then opens a way for the address this request came from, to the sign-in page ' +
+          'only, for ten minutes or until the network lets traffic through. Open `signInUrl` on that device. ' +
+          'Refused with 409 when there is nothing to sign in to or the caller is not on the access point.',
+        response: responses,
+      },
+    },
+    async (request, reply) => {
+      const portal = context.captivePortal?.() ?? null;
+      return portal === null ? reply.status(503).send(starting) : send(reply, await portal.open(request.ip));
+    },
+  );
+
+  typed.post(
+    '/api/portal/allow',
+    {
+      preHandler: requireScope('apply'),
+      schema: {
+        summary: 'Let the device that is signing in reach one more name the page needs.',
+        description: 'Only a name listed in `window.refused`, and only until the sign-in ends.',
+        body: PortalAllowRequest,
+        response: { ...responses, 400: ErrorResponse },
+      },
+    },
+    async (request, reply) => {
+      const portal = context.captivePortal?.() ?? null;
+      return portal === null ? reply.status(503).send(starting) : send(reply, await portal.allow(request.body.host));
+    },
+  );
+
+  typed.post(
+    '/api/portal/close',
+    {
+      preHandler: requireScope('apply'),
+      schema: { summary: 'Close the way past the tunnel now.', response: responses },
+    },
+    async (_request, reply) => {
+      const portal = context.captivePortal?.() ?? null;
+      return portal === null ? reply.status(503).send(starting) : send(reply, await portal.close());
+    },
+  );
+}
+
+/**
  * `POST /api/tunnels/:id/restart`: restart the units one running tunnel is made of, on request.
  *
  * ## The symptom it exists for
@@ -1528,6 +1612,7 @@ function registerRoutes(app: FastifyInstance, context: ServerContext, accessInde
   );
 
   registerPowerOff(typed, context);
+  registerPortal(typed, context);
   registerTunnelRestart(typed, context);
   registerGroupRefresh(typed, context);
   registerTunnelTest(typed, context);

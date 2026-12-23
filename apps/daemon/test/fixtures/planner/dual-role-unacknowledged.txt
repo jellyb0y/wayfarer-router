@@ -434,6 +434,30 @@ table inet wayfarer {}
 delete table inet wayfarer
 
 table inet wayfarer {
+  # Signing in to a network that asks for it: the one client doing so, and the addresses of
+  # the sign-in page. Empty except during a sign-in. Every element is added with a timeout,
+  # so the kernel closes the way past the tunnel even if the daemon that opened it is gone.
+  set portal_client {
+    type ipv4_addr
+    flags interval, timeout
+  }
+  set portal_addresses {
+    type ipv4_addr
+    flags interval, timeout
+  }
+
+  chain portal_mark {
+    type filter hook prerouting priority mangle; policy accept;
+    iifname "wlan0" ip saddr @portal_client ip daddr @portal_addresses meta mark set 0x1e8
+  }
+
+  # Its names go to a relay that resolves the sign-in page and refuses the rest: the ordinary
+  # resolver asks through the tunnel, which cannot be up yet.
+  chain portal_names {
+    type nat hook prerouting priority dstnat; policy accept;
+    iifname "wlan0" ip saddr @portal_client udp dport 53 redirect to :8053
+  }
+
   chain input {
     type filter hook input priority filter; policy accept;
     ct state established,related accept
@@ -473,6 +497,9 @@ table inet wayfarer {
 
     # See the input chain: rejected, not dropped, and at the access point.
     meta nfproto ipv6 reject with icmpv6 admin-prohibited
+
+    # Before the guards below, which would refuse a sign-in page at a public address.
+    iifname "wlan0" oifname "wlan0" ip saddr @portal_client ip daddr @portal_addresses accept
 
     # The kill-switch is off. With no tunnel configured yet, a kill-switch on makes a
     # working device look broken, so it is a switch rather than a policy baked in.

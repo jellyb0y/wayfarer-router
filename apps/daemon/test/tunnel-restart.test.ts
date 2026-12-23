@@ -51,6 +51,7 @@ function fakePlatform(calls: Calls): Platform {
     supplicant: {} as Platform['supplicant'],
     ap: {} as Platform['ap'],
     nft: {} as Platform['nft'],
+    portal: {} as Platform['portal'],
     files: {} as Platform['files'],
     sysctl: {} as Platform['sysctl'],
     clock: { status: async () => ({ timezone: null, ntpEnabled: null, synchronized: false, localRtc: null, timeUsec: null, rtcTimeUsec: null }) } as unknown as Platform['clock'],

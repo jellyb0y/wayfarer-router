@@ -57,6 +57,7 @@ import { observeAddresses } from './core/address-watch.ts';
 import { createObserverRegistry } from './core/observers.ts';
 import { watchAccessPointRadio } from './core/radio-watch.ts';
 import { probeZone, watchClientNames } from './core/name-watch.ts';
+import { watchCaptivePortal, type CaptivePortal } from './core/captive-portal.ts';
 import { parseCidr } from './core/invariants.ts';
 import { spreadResolvers } from './core/dns-spread.ts';
 import { watchForStalls } from './core/stall-watch.ts';
@@ -551,7 +552,11 @@ async function main(): Promise<void> {
       return { level: wanted, revertsAt: carrierLogRevertsAt, ...(outcome.transaction === undefined ? {} : { transaction: outcome.transaction.id }) };
     },
     coreApi: () => createCoreApi({ bind: coreApiBind() }),
+    captivePortal: () => captivePortal,
   };
+
+  /** Null until the observers exist, which is after the server does; the route answers 503 until then. */
+  let captivePortal: CaptivePortal | null = null;
 
   const app = await buildServer(context);
   await app.ready();
@@ -770,6 +775,29 @@ async function main(): Promise<void> {
     },
     applying: () => applyInFlight(profiles),
     record: (event) => store.recordEvent(event),
+  });
+
+  /*
+   * A network that wants somebody to sign in, and the way past the tunnel for the one who does. See
+   * `core/captive-portal.ts`.
+   */
+  captivePortal = watchCaptivePortal({
+    observers,
+    device: platform.portal,
+    target: () => {
+      const document = activeDocument();
+      return {
+        lan: document === null || document.accessPoint === null ? null : document.network.cidr,
+        endpoints: document?.policy.probes.endpoints ?? [],
+        // With `onAllDown: direct` names can be answered by the network itself, which proves nothing.
+        namesProveTunnel: document !== null && egressOf(document) !== null && document.policy.onAllDown === 'block',
+      };
+    },
+    namesAnswer: () => nameWatch.answering(),
+    applying: () => applyInFlight(profiles),
+    record: (event) => store.recordEvent(event),
+    // The members have failed every round so far, and the next one may be a whole interval away.
+    onSignedIn: () => watchdogHandle.nudge(),
   });
 
   /*
@@ -1279,6 +1307,8 @@ async function main(): Promise<void> {
     rulesWatch.stop();
     radioWatch.stop();
     nameWatch.stop();
+    // Waited for: it takes down a policy rule, and the process is about to be gone.
+    await captivePortal?.stop();
     stallWatch.stop();
     dnsSpread.stop();
     subscriptionRefresh.stop();

@@ -26,6 +26,7 @@ import { Diagnostics } from '../pages/Diagnostics.tsx';
 import { PlanReview } from '../components/PlanReview.tsx';
 import { ConfirmationWindow } from '../components/ConfirmationWindow.tsx';
 import { EditingElsewhere } from '../components/EditingElsewhere.tsx';
+import { PortalControl } from '../components/PortalSignIn.tsx';
 import { PowerOffControl, PoweredOff } from '../components/PowerOff.tsx';
 import {
   LONGEST_NAME,
@@ -33,6 +34,7 @@ import {
   extremeCapabilities,
   extremeDrift,
   extremeObservers,
+  extremePortal,
   extremeRuleSetAges,
   extremeFleet,
   extremePlan,
@@ -46,6 +48,7 @@ import {
   extremeTransactions,
   extremeTokens,
   extremeRoutingDiagnostics,
+  EXTREME_PORTAL_FAILURE,
   EXTREME_POWER_OFF_FAILURE,
 } from './fixtures.ts';
 import type { StatusResponse } from '../lib/api.ts';
@@ -88,6 +91,8 @@ const ROUTES: [RegExp, () => unknown][] = [
   [/\/api\/drift/, extremeDrift],
   // Added 2026-09-23 with the card it feeds.
   [/\/api\/observers/, extremeObservers],
+  // The card on Status draws only when a sign-in is wanted, so the bench answers that it is.
+  [/\/api\/portal/, extremePortal],
   [/\/api\/rule-sets/, extremeRuleSetAges],
   // Added 2026-09-23 with the switch-off control on Settings, which asks it whether a window is open.
   [/\/api\/transactions/, extremeTransactions],
@@ -208,6 +213,11 @@ createRoot(document.getElementById('root') as HTMLElement).render(
           * refusal is the device's own sentence, word for word — the longest one the card prints, and it
           * arrives from the daemon rather than from this file.
           */}
+        {/* The states of the sign-in card that Status above does not draw: before a tap, and a refusal. */}
+        <div data-screen="portal-sign-in">
+          <PortalControl portal={{ ...extremePortal(), window: null }} busy={false} done={false} failure={EXTREME_PORTAL_FAILURE} onOpen={() => undefined} onAllow={() => undefined} onClose={() => undefined} />
+          <PortalControl portal={{ ...extremePortal(), window: null }} busy done failure={null} onOpen={() => undefined} onAllow={() => undefined} onClose={() => undefined} />
+        </div>
         <div data-screen="power-off">
           <PowerOffControl state={{ kind: 'idle' }} failure={null} onArm={() => undefined} onConfirm={() => undefined} onCancel={() => undefined} />
           <PowerOffControl state={{ kind: 'armed' }} failure={EXTREME_POWER_OFF_FAILURE} onArm={() => undefined} onConfirm={() => undefined} onCancel={() => undefined} />

@@ -233,6 +233,7 @@ function pollingPlatform(calls: ShowCall[], properties: Record<string, Record<st
     supplicant: {} as Platform['supplicant'],
     ap: {} as Platform['ap'],
     nft: {} as Platform['nft'],
+    portal: {} as Platform['portal'],
     files: {} as Platform['files'],
     sysctl: {} as Platform['sysctl'],
     clock: {
