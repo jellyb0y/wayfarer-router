@@ -687,6 +687,14 @@ table inet wayfarer {
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
     oifname "end0" masquerade
+    # A client reaches a tunnel's own network (the fence) by the kernel's interface route, not
+    # through the core, so it arrives with its LAN address, which no peer can route back to.
+    # Measured on the bench board, 2026-11-10: a peer whose services all live at its own
+    # gateway (100.90.0.1, inside the 100.90.0.0/24 it hands out) answered the device and
+    # never a client — every client connection hung. Translating to the tunnel address is
+    # what the core already does for traffic it sends into the tunnel itself.
+    oifname "wfvpnb" masquerade
+    oifname "wfvpn0" masquerade
   }
 }
 ```

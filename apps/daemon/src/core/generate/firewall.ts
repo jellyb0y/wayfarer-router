@@ -33,6 +33,11 @@ export interface FirewallInput {
   lanInterface: string | null;
   /** Uplink interfaces, in failover order. */
   wanInterfaces: string[];
+  /**
+   * Interfaces of this plan's own tunnels, as the planner emitted them. Optional so a ruleset with no
+   * tunnels reads the same as before; see the `postrouting` chain for why they are translated.
+   */
+  tunnelInterfaces?: string[];
   /** The port the management interface listens on. */
   managementPort: number;
   /** Ports time synchronisation uses. Configuration, not a constant at the call site. */
@@ -286,6 +291,18 @@ export function generateFirewall(input: FirewallInput): string {
   lines.push('  chain postrouting {');
   lines.push('    type nat hook postrouting priority srcnat; policy accept;');
   for (const interfaceName of wan) {
+    lines.push(`    oifname "${interfaceName}" masquerade`);
+  }
+  const tunnels = input.tunnelInterfaces ?? [];
+  if (tunnels.length > 0) {
+    lines.push("    # A client reaches a tunnel's own network (the fence) by the kernel's interface route, not");
+    lines.push('    # through the core, so it arrives with its LAN address, which no peer can route back to.');
+    lines.push('    # Measured on the bench board, 2026-11-10: a peer whose services all live at its own');
+    lines.push('    # gateway (100.90.0.1, inside the 100.90.0.0/24 it hands out) answered the device and');
+    lines.push('    # never a client — every client connection hung. Translating to the tunnel address is');
+    lines.push('    # what the core already does for traffic it sends into the tunnel itself.');
+  }
+  for (const interfaceName of tunnels) {
     lines.push(`    oifname "${interfaceName}" masquerade`);
   }
   if (wan.length === 0) {

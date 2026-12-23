@@ -170,3 +170,29 @@ test('with no tunnel the direct path is the intended one, so no guard is written
   const forward = await forwardChain({ killSwitch: false, clientsGoThroughCore: false });
   assert.doesNotMatch(forward, /reject$/m);
 });
+
+/*
+ * A client reaching a tunnel's own network goes by the kernel's interface route, past the core, so it
+ * leaves with its LAN address unless the tunnel interface translates it. Measured on the bench board,
+ * 2026-11-10: every client connection to 100.90.0.1, the peer's own gateway, hung while the device's own
+ * reached it.
+ */
+test('traffic leaving on a tunnel interface is translated, like traffic leaving on an uplink', async () => {
+  const { generateFirewall } = await import('../src/core/generate/firewall.ts');
+  const profile = emptyProfile();
+  profile.network.cidr = '10.44.0.1/24';
+  const ruleset = generateFirewall({
+    profile,
+    lanInterface: 'wlanap',
+    wanInterfaces: ['end0'],
+    tunnelInterfaces: ['wfvpncst', 'wfvpnclv'],
+    managementPort: 8088,
+    timePorts: [123],
+    clientsGoThroughCore: true,
+  });
+  const start = ruleset.indexOf('chain postrouting {');
+  const postrouting = ruleset.slice(start, ruleset.indexOf('\n  }', start));
+  for (const name of ['end0', 'wfvpncst', 'wfvpnclv']) {
+    assert.match(postrouting, new RegExp(`oifname "${name}" masquerade`));
+  }
+});

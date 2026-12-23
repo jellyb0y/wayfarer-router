@@ -731,6 +731,7 @@ export function plan(input: PlannerInput): Plan {
     profile,
     lanInterface,
     wanInterfaces: [...uplinkInterfaces.values()],
+    tunnelInterfaces: tunnelInterfaceNames,
     managementPort: input.managementPort,
     timePorts: input.timePorts,
     clientsGoThroughCore: input.coreBinaryPath !== null && profile.tunnels.some((tunnel) => tunnel.enabled),
