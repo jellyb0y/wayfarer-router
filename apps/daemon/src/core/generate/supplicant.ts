@@ -64,6 +64,20 @@ export interface SupplicantInput {
 const PASSPHRASE_MIN = 8;
 const PASSPHRASE_MAX = 63;
 
+const every20MHz = (first: number, last: number): number[] =>
+  Array.from({ length: (last - first) / 20 + 1 }, (_, index) => first + index * 20);
+
+/**
+ * The 20 MHz channel centres of each band, in MHz. The standard's channel plan and not this radio's: a
+ * frequency the radio does not have, or the regulatory domain forbids, never yields an access point to
+ * choose, so listing it costs nothing.
+ */
+const BAND_FREQUENCIES: Record<'2.4GHz' | '5GHz' | '6GHz', number[]> = {
+  '2.4GHz': [...Array.from({ length: 13 }, (_, index) => 2412 + index * 5), 2484],
+  '5GHz': [...every20MHz(5180, 5320), ...every20MHz(5500, 5720), ...every20MHz(5745, 5885)],
+  '6GHz': [5935, ...every20MHz(5955, 7115)],
+};
+
 export class SsidTooLongError extends Error {
   constructor(bytes: number) {
     super(
@@ -119,6 +133,15 @@ export function generateSupplicant(input: SupplicantInput): string {
   if (uplink.config.bssid !== undefined && uplink.config.bssid !== null) {
     lines.push(`\tbssid=${uplink.config.bssid.toLowerCase()}`);
   }
+
+  /**
+   * `freq_list` limits which access points may be chosen, not where the radio listens. Without it a
+   * network published on both bands is joined on whichever the supplicant prefers, whatever the profile
+   * says: this field was accepted and ignored until 2026-12-23 (docs/12, "An uplink on the access
+   * point's own channel").
+   */
+  const band = uplink.config.band;
+  if (band !== undefined && band !== null) lines.push(`\tfreq_list=${BAND_FREQUENCIES[band].join(' ')}`);
 
   /**
    * A hidden network is not found by a passive scan, so the supplicant has to ask for it by name.

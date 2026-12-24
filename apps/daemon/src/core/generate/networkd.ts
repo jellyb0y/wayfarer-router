@@ -109,6 +109,18 @@ function uplinkNetwork(profile: ProfileDocument, uplink: Uplink, interfaceName: 
    */
   const dhcp = uplinkUsesDhcp(uplink);
 
+  /*
+   * `dns.direct: 'auto'` is a `local` server in the core, which asks systemd-resolved for this link's
+   * resolvers. Refusing the resolver here therefore leaves every name sent direct with nobody to ask,
+   * while everything through the tunnel goes on resolving. Measured 2026-12-24: see `docs/16`.
+   */
+  const directAsksUplink = profile.dns.direct === 'auto';
+  const defaultRouteOff = [
+    '# This resolver answers only what is asked of this link by name of the link. Without the next line',
+    '# it would also be given every name the device asks for while the core is down.',
+    'DNSDefaultRoute=no',
+  ];
+
   if (dhcp) {
     lines.push('DHCP=ipv4');
     lines.push('');
@@ -116,11 +128,17 @@ function uplinkNetwork(profile: ProfileDocument, uplink: Uplink, interfaceName: 
     lines.push('# device a routable v6 address and a default route, and traffic would leave outside the');
     lines.push('# tunnel — which is the leak the access-point side is already rejecting.');
     lines.push('IPv6AcceptRA=no');
+    if (directAsksUplink) lines.push(...defaultRouteOff);
     lines.push('');
     lines.push('[DHCPv4]');
-    lines.push('# Routes come from the uplink, but the resolver does not: the core is the resolver, and');
-    lines.push('# a pushed one written into the host configuration is a second answer nobody asked for.');
-    lines.push('UseDNS=no');
+    if (directAsksUplink) {
+      lines.push('# The profile resolves names sent direct with whatever resolver the uplink provides, and');
+      lines.push('# the core learns it from here.');
+      lines.push('UseDNS=yes');
+    } else {
+      lines.push('# The profile names the resolver for names sent direct, so nothing would read this one.');
+      lines.push('UseDNS=no');
+    }
     lines.push('UseDomains=no');
     // The metric carries the failover priority into the routing table, so the kernel's own choice of
     // default route matches the order the profile states.
@@ -134,6 +152,11 @@ function uplinkNetwork(profile: ProfileDocument, uplink: Uplink, interfaceName: 
     lines.push('IPv6AcceptRA=no');
     if (address) lines.push(`Address=${address}`);
     if (gateway) lines.push(`Gateway=${gateway}`);
+    const resolvers = uplink.config.dns ?? [];
+    if (directAsksUplink && resolvers.length > 0) {
+      lines.push(...resolvers.map((server) => `DNS=${server}`));
+      lines.push(...defaultRouteOff);
+    }
     lines.push('');
     lines.push('# A statically addressed uplink still gets the failover metric, so priority behaves the');
     lines.push('# same way whether addresses are learned or stated. The metric is written whether or not');

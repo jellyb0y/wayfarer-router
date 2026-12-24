@@ -750,6 +750,11 @@ expense is the proving, because it is a `network`-class change to the one interf
 way onto the device. It must therefore be done **with** the Ethernet takeover, with the deadman
 armed, and not on its own.
 
+**Done 2026-12-24**, ahead of the Ethernet takeover, for a reason not seen here: the core itself asks the
+uplink's link for names sent direct. It is written with `DNSDefaultRoute=no`, so it is **not** the bootstrap
+answer described above — the device's own lookups still have no resolver while the core is down. See
+`docs/16`, "Names sent direct had nobody to ask on a Wi-Fi uplink". The paragraph below is history.
+
 Until then the field stays, and the interface must say what it is rather than imply what it is not:
 recorded, not applied. A control that silently does nothing is the failure shape this entry exists
 to name, and leaving it unlabelled while the decision is deferred would be committing it knowingly.

@@ -105,11 +105,14 @@ DHCP=ipv4
 # device a routable v6 address and a default route, and traffic would leave outside the
 # tunnel — which is the leak the access-point side is already rejecting.
 IPv6AcceptRA=no
+# This resolver answers only what is asked of this link by name of the link. Without the next line
+# it would also be given every name the device asks for while the core is down.
+DNSDefaultRoute=no
 
 [DHCPv4]
-# Routes come from the uplink, but the resolver does not: the core is the resolver, and
-# a pushed one written into the host configuration is a second answer nobody asked for.
-UseDNS=no
+# The profile resolves names sent direct with whatever resolver the uplink provides, and
+# the core learns it from here.
+UseDNS=yes
 UseDomains=no
 RouteMetric=110
 

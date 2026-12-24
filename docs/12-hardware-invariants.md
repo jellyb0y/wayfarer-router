@@ -76,6 +76,25 @@ A scan requires the radio to leave its channel. Clients notice.
 **Check:** a scan request for a radio that currently hosts an access point is
 refused, with the reason. If the profile has a second radio, offer that one.
 
+Measured 2026-12-23 on the bench board: the USB adapter (`mt7921u`), while hosting the access point at 5180 MHz,
+80 MHz, refused `iw dev <ap> scan ap-force` with `Operation not supported (-95)`, and stayed an access point on
+its channel. So on that adapter a scan is not disruptive but impossible until the access point is stopped. The
+built-in radio, not associated at the time, answered `wpa_cli scan` with 34 networks after 8 s.
+
+### An uplink on the access point's own channel
+
+Two radios in one enclosure do not help when both sit on one channel. Bench board, 2026-12-23, in a hotel whose
+network is published on both bands: left to choose, the built-in radio joined it at 5180 MHz, the channel the USB
+adapter was serving clients on (journal: associated with two different access points there). The owner's speed test
+through the board read about 1 Mbit/s and 1200 ms. Moved to an access point of the same network at 2452 MHz, -39
+dBm: 25 MB from the board past the tunnel at 29 Mbit/s, from a client through the tunnel at 36 Mbit/s, 45 ms to
+77.88.8.8. The access point heard on 5 GHz was also weaker (-72 dBm against -44), so how much of the gain is the
+channel and how much the signal was not separated.
+
+The profile's `band` for a Wi-Fi uplink was the setting for this, and it did nothing: the panel drew it, the schema
+stored it, and the generator never read it, so only pinning the access point's address worked. It is now written
+as `freq_list`.
+
 ### Capabilities must come from the driver, never from a table
 
 An access point configuration that claims capabilities the driver does not have

@@ -178,3 +178,22 @@ test('a network name is bounded in bytes, not in characters', () => {
   assert.ok(found, 'a 96-byte name must be refused');
   assert.match(found.message, /96 bytes/);
 });
+
+test('a chosen band limits which access points may be joined; no choice writes no limit', () => {
+  const frequencies = (band?: string | null) => {
+    const config = generateSupplicant({
+      uplink: uplinkFor(SSID, band === undefined ? {} : { band }) as never,
+      interfaceName: 'wlan0',
+      passphrase: PASSPHRASE,
+    });
+    return /^\tfreq_list=(.+)$/m.exec(config)?.[1]?.split(' ').map(Number) ?? null;
+  };
+  assert.equal(frequencies(), null);
+  assert.equal(frequencies(null), null);
+  const low = frequencies('2.4GHz')!;
+  assert.ok(low.includes(2412) && low.includes(2452) && low.every((mhz) => mhz < 2500));
+  const middle = frequencies('5GHz')!;
+  assert.ok([5180, 5320, 5500, 5745, 5825].every((mhz) => middle.includes(mhz)) && middle.every((mhz) => mhz >= 5180 && mhz <= 5885));
+  const high = frequencies('6GHz')!;
+  assert.ok(high.includes(5955) && high.includes(7115) && high.every((mhz) => mhz > 5925));
+});

@@ -6232,7 +6232,9 @@ nobody behind it.
 Seen in passing: `end0` was configured from `/run/systemd/network/10-netplan-all-eth-interfaces.network`
 (generated from Armbian's `/etc/netplan/10-dhcp-all-interfaces.yaml`, `match: name: "e*"`), which sorts
 before `20-wayfarer-wan-eth.network`, so the generated file for that uplink is not the one in effect.
-Not related to the rule loss; recorded so it is not rediscovered.
+Not related to the rule loss; recorded so it is not rediscovered. **It did matter**, which this note
+missed: that file accepts the network's resolver and ours refused it, so names sent direct resolved only
+while the cable was in. See "Names sent direct had nobody to ask on a Wi-Fi uplink" below.
 
 **Decision, 2026-10-12: three layers, none of them a profile setting.**
 
@@ -6576,3 +6578,74 @@ transaction, and `wf-socks@claude-1` was still the process started at 14:37:35.
 **Not known.** Whether every id on such a list stays valid at once is an assumption about the panel,
 not a measurement — the one member this was seen on fails for another reason, so it cannot show it.
 
+
+## Without its cable the device never set its clock (2026-12-23)
+
+**Symptom.** On a Wi-Fi uplink with nothing in the Ethernet port the bench board ran 44 916 s (12.5 h) behind, with
+`systemd-timesyncd` active, no server chosen and a packet count of 0. Restarting it changed nothing.
+
+**What was found.** The path was fine: an NTP query from the board, as root and as `systemd-timesync`, was answered.
+The service never tried. At start it asks `network_is_online()`, which trusts networkd's `ONLINE_STATE` whenever
+there is one (systemd v257, `sd-network/network-util.c`). networkd derives that only from links that are
+`RequiredForOnline` (`networkd-state-file.c`). The generator writes `no` for the Wi-Fi uplink and the access point,
+and `end0` is configured by the image's own netplan file, which says yes. With the cable out the only link that
+counts is offline, so the state is `offline` although the board is routable.
+
+**State.** The clock was stepped once from two NTP servers that agreed; no file was changed. **Not fixed:** the
+board has not synchronised since, and the fault returns with the next start without a cable. Marking the Wi-Fi
+uplink as required would also change what `systemd-networkd-wait-online` waits for at boot, on which the OpenVPN
+units depend, so it needs a boot test first.
+
+## A replaced secret stayed "unsaved" for ever (2026-12-23)
+
+Replacing one OpenVPN file by another in the panel stored it (the stored text matched the file by hash) while the
+bar went on saying one change was unsaved, which also disables Apply. A stored secret is returned as
+`{ $set: true }` whatever it holds, so the document read back after the save equalled the cached one, the query kept
+the old object, and the effect that reloads the draft never ran. The save now reloads the draft itself
+(`apps/ui/src/lib/editing.ts`, `editing.test.tsx`).
+
+## Names sent direct had nobody to ask on a Wi-Fi uplink (2026-12-24)
+
+**Symptom.** Behind the bench board on a hotel Wi-Fi uplink, no `.ru` site opened while everything through the
+tunnel did. The core logged `No appropriate name servers or networks for name found`, first at 18:44 on 2026-12-23
+and hundreds to thousands of times an hour after that. The hotel's resolver, asked from the board, answered
+`ya.ru` in 18 ms.
+
+**What was found.** Two generators contradicted each other. With `dns.direct: "auto"` the core gets a `local` DNS
+server, which asks systemd-resolved for the uplink's resolver. `networkd.ts` wrote `UseDNS=no` on every uplink,
+because "the core is the resolver", so systemd-resolved had none. On `end0` the generated file was never in effect:
+the image's `10-netplan-all-eth-interfaces.network` sorts first and accepts the resolver. Direct names had worked
+only with the cable in, on a file this repository does not own.
+
+**The wrong reasoning.** "It resolves on the bench" was read as "the generated configuration is right". The
+netplan file had been noticed twice, on 2026-10-12 and 2026-12-23, and neither note asked what else rested on it.
+
+**Decision.** While `dns.direct` is `auto`, an uplink with DHCP gets `UseDNS=yes`, and one configured by hand gets
+its stated `dns` as `DNS=` (decided in `docs/14` on 2026-09-21). Both get `DNSDefaultRoute=no`. A hand-configured
+uplink with no resolver is the warning `uplink_static_without_dns`. With a literal `dns.direct` nothing changes.
+
+`DNSDefaultRoute=no` was measured on the board, watching port 53 on `wfwan0`:
+
+| | asked | sent to the hotel's resolver |
+|---|---|---|
+| core running, `no` | two `.ru` names, `debian.org`, `kernel.org` | the two `.ru` names only |
+| core stopped, `no` | `gnu.org`, by the device | nothing; the lookup fails |
+| core stopped, `yes` | `gnu.org`, by the device | `gnu.org` |
+
+`resolvectl query -i wfwan0` refuses to answer under `no`, and the core resolves through the link all the same:
+that command is not a test of this.
+
+**Why the alternatives lost.** A literal address in `dns.direct` is one network's answer, and public networks often
+block other resolvers. Removing the image's netplan file would take away the way back to the board by cable.
+
+**Verified, 2026-12-24.** Transaction `28b2075737e46afb`, then a reboot with no cable: `wfwan0` carried both
+resolvers from the lease, `ya.ru` and `yandex.ru` answered 200, and the core had logged the error 0 times.
+The wired file was not tested in effect: on this board the netplan file still wins on `end0`.
+
+**The clock, in the same boot.** `systemd-timesyncd` synchronised 2 min 27 s after start without a cable, which
+the entry of 2026-12-23 above said it would not. Whether this change is the reason was not established.
+
+**Found and not fixed: client names leave past the tunnel while the core is stopped.** In the two measurements
+above with the core stopped, client lookups went out of `wfwan0` in clear to `1.1.1.1`. dnsmasq forwards to
+`dns.overTunnel` (`generate/dhcp.ts`) and relies on the core's tun to capture that; its packets are the device's
+own output, which the forward-chain leak guard does not see.

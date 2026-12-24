@@ -70,7 +70,7 @@ function findingsFor(document: Record<string, unknown>) {
 }
 
 const addressingFindings = (document: Record<string, unknown>) =>
-  findingsFor(document).filter((entry) => entry.code.startsWith('uplink_static_without_'));
+  findingsFor(document).filter((entry) => /^uplink_static_without_(address|gateway)$/.test(entry.code));
 
 /** The `.network` file for one uplink, as the reconciler would receive it. */
 function uplinkFile(document: Record<string, unknown>, id: string, interfaceName: string): string {
@@ -245,3 +245,41 @@ test('the wired uplink reads the flag the same way, and the two produce the same
     text.replace(/^Metric=\d+$/m, 'Metric=N').replace(/^# .*$/gm, '').replace(/\n+/g, '\n');
   assert.equal(normalise(wireless), normalise(wired), 'one network layer, one addressing block');
 });
+
+/* ── the resolver for names sent direct ──────────────────────────────────────────────────── */
+
+function withDirect(document: Record<string, unknown>, direct: string): Record<string, unknown> {
+  return { ...document, dns: { ...(document['dns'] as Record<string, unknown>), direct } };
+}
+
+/** The lines of one section: `DNSDefaultRoute` outside `[Network]` is ignored by networkd. */
+function section(text: string, name: string): string[] {
+  const body = text.split(`[${name}]\n`)[1] ?? '';
+  return (body.split(/^\[/m)[0] ?? '').split('\n').filter((line) => line !== '' && !line.startsWith('#'));
+}
+
+for (const [make, id] of [[wifiUplink, 'uplink-wifi'], [ethernetUplink, 'uplink-wired']] as const) {
+  test(`${id}: "auto" takes the network's resolver, for this link only`, () => {
+    const auto = uplinkFile(withDirect(profileWith(make()), 'auto'), id, 'net0');
+    assert.ok(section(auto, 'DHCPv4').includes('UseDNS=yes'), 'the core asks this link and nobody else');
+    assert.ok(section(auto, 'DHCPv4').includes('UseDomains=no'));
+    assert.ok(section(auto, 'Network').includes('DNSDefaultRoute=no'), 'or it is asked everything while the core is down');
+
+    const literal = uplinkFile(withDirect(profileWith(make()), '77.88.8.8'), id, 'net0');
+    assert.ok(section(literal, 'DHCPv4').includes('UseDNS=no'), 'a named resolver leaves this one unread');
+  });
+
+  test(`${id}: configured by hand, its stated resolvers are written, and none is a warning`, () => {
+    const by = { dhcp: false, address: '192.168.1.50/24', gateway: '192.168.1.1' };
+    const stated = withDirect(profileWith(make({ ...by, dns: ['192.168.1.1', '9.9.9.9'] })), 'auto');
+    const lines = section(uplinkFile(stated, id, 'net0'), 'Network');
+    assert.deepEqual(lines.filter((line) => line.startsWith('DNS')), ['DNS=192.168.1.1', 'DNS=9.9.9.9', 'DNSDefaultRoute=no']);
+
+    const warnings = (document: Record<string, unknown>) =>
+      findingsFor(document).filter((entry) => entry.code === 'uplink_static_without_dns').map((entry) => entry.severity);
+    assert.deepEqual(warnings(stated), []);
+    assert.deepEqual(warnings(withDirect(profileWith(make(by)), 'auto')), ['warning']);
+    assert.deepEqual(warnings(withDirect(profileWith(make(by)), '77.88.8.8')), []);
+    assert.deepEqual(warnings(withDirect(profileWith(make()), 'auto')), [], 'with DHCP the network provides it');
+  });
+}

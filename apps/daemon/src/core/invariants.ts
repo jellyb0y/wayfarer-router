@@ -1594,6 +1594,23 @@ function checkUplinkAddressing({ profile }: InvariantInput): Finding[] {
         detail: { kind: uplink.kind, dhcp: false, address },
       });
     }
+
+    // A warning, not an error: everything through the tunnel still works, and a profile that sends
+    // nothing direct loses nothing.
+    if (profile.dns.direct === 'auto' && (uplink.config.dns ?? []).length === 0) {
+      findings.push({
+        severity: 'warning',
+        code: 'uplink_static_without_dns',
+        message:
+          `${name} is set to be configured by hand and names no resolver, while names sent direct are ` +
+          'resolved by whatever the uplink provides. Sites sent past the tunnel would not open.',
+        pointer: `/uplinks/${index}/config/dns`,
+        hint:
+          'Give the uplink the resolver of that network, or name one for direct traffic in the DNS ' +
+          'settings instead of "auto".',
+        detail: { kind: uplink.kind, dhcp: false },
+      });
+    }
   });
 
   return findings;

@@ -198,10 +198,9 @@ const StaticAddressing = {
   address: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
   gateway: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
   /**
-   * Read by no generator today: the proxy core is this device's resolver, and a resolver learned
-   * from the uplink and written into the host configuration would be a second answer nobody asked
-   * for — which is the same reason `UseDNS=no` is set on the DHCP path. Kept because it is the
-   * owner's to state and the value is not recoverable once discarded; see `docs/14`.
+   * Used only when `dhcp` is false and `dns.direct` is `auto`: the resolvers of this uplink's link,
+   * asked for names sent direct. With DHCP the network's own are used; with a literal `dns.direct`
+   * nothing asks the link.
    */
   dns: Type.Optional(Type.Array(Type.String({ maxLength: 64 }), { maxItems: 8 })),
 };

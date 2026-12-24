@@ -66,10 +66,23 @@ export function useProfileEditing(id: string | undefined) {
   const changes = useMemo(() => pendingChanges(draft.baseline, draft.draft), [draft.baseline, draft.draft]);
 
   const save = useMutation({
+    onMutate: () => ({ submitted: useDraft.getState().draft }),
     mutationFn: () => profileApi.save(id!, toWriteBody(draft.draft!)),
-    onSuccess: () => {
+    onSuccess: (_saved, _input, { submitted }) => {
       setFailure(null);
-      void queryClient.invalidateQueries({ queryKey: ['profile', id] });
+      /*
+       * Loaded here and not left to the effect above. A secret replaced by another secret comes back as the
+       * same `{ $set: true }`, so the refetched document equals the cached one, the query keeps the old
+       * object, and the effect never runs: the draft went on holding the typed value and the bar said
+       * "1 unsaved change" for ever, with Apply disabled behind it (met on the bench board, 2026-12-23,
+       * replacing an OpenVPN file). An edit made while the save was in flight is left alone.
+       */
+      void queryClient
+        .fetchQuery({ queryKey: ['profile', id], queryFn: () => profileApi.get(id!), staleTime: 0 })
+        .then((fresh) => {
+          if (useDraft.getState().draft === submitted) useDraft.getState().load(id!, fresh.document);
+        })
+        .catch(() => undefined);
       void queryClient.invalidateQueries({ queryKey: ['profiles'] });
       void queryClient.invalidateQueries({ queryKey: ['drift', id] });
     },
